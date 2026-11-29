@@ -247,10 +247,26 @@
       if (!isFinite(code)) return null;
       if (typeof notes === 'string') notes = notes.split(/\r?\n/).filter(Boolean);
       if (!Array.isArray(notes)) notes = [];
+      /* 2026-11-29：一台机器可能读得到 GitHub、读不到 Gitee（反过来也有）。
+       * 清单里三种写法都认：downloadUrl / downloadUrlCn / downloadUrls[]，
+       * 合并去重、只留 https、最多 3 条，交给「去更新」逐个试。
+       * url 仍是 urls[0] —— 1.0.5 的老包只认这一个字段。 */
+      var urls = [];
+      [j.downloadUrl, j.downloadUrlCn]
+        .concat(Array.isArray(j.downloadUrls) ? j.downloadUrls : [])
+        .forEach(function (x) {
+          var s = String(x || '').trim();
+          if (!/^https:\/\//i.test(s)) return;
+          if (urls.indexOf(s) >= 0) return;
+          urls.push(s);
+        });
+      urls = urls.slice(0, 3);
+      if (!urls.length) urls = [String(url2)];
       return {
         version: String(ver).slice(0, 40),
         code: code,
-        url: String(url2),
+        url: urls[0],
+        urls: urls,
         notes: notes.slice(0, 30).map(function (s) { return String(s).slice(0, 200); }),
         source: u
       };
@@ -271,18 +287,65 @@
     return { ok: false, error: '暂时检查不了更新', tried: tried };
   }
 
+  /* 2026-11-29：双源下载前的测速。
+   * 只取前 64KB（Range: bytes=0-65535），谁快用谁，单个地址 4.5 秒判死。
+   * 206 = 服务器按 Range 回了片段；200 = 不支持 Range 但整份能下 —— 都算通。
+   * 返回 [{url, ok, ms}]，按「通的在前 → 毫秒升序」排。
+   * 🔴 这条路只是**建议顺序**：探测失败/超时不能拦住「去更新」，
+   *    调用方拿不到结果就按清单原顺序试。
+   */
+  var UPD_PROBE_TIMEOUT = 4500;
+  async function updProbe(urls) {
+    var list = [];
+    (Array.isArray(urls) ? urls : []).forEach(function (x) {
+      var s = String(x || '').trim();
+      if (!/^https:\/\//i.test(s)) return;
+      if (list.indexOf(s) >= 0) return;
+      if (list.length >= 3) return;
+      list.push(s);
+    });
+    if (!list.length) return [];
+    var one = function (u) {
+      var t0 = Date.now();
+      var timer = null;
+      var req = http('GET', u, '', '', 0, { 'Range': 'bytes=0-65535', 'Cache-Control': 'no-cache' });
+      var guard = new Promise(function (resolve) {
+        timer = setTimeout(function () { resolve(null); }, UPD_PROBE_TIMEOUT);
+      });
+      return Promise.race([req, guard]).then(function (r) {
+        if (timer) clearTimeout(timer);
+        var st = r ? Number(r.status) : 0;
+        return { url: u, ok: st === 206 || st === 200, ms: Date.now() - t0 };
+      }).catch(function () {
+        if (timer) clearTimeout(timer);
+        return { url: u, ok: false, ms: Date.now() - t0 };
+      });
+    };
+    var all = await Promise.all(list.map(one));
+    all.sort(function (a, b) {
+      if (a.ok !== b.ok) return a.ok ? -1 : 1;
+      return a.ms - b.ms;
+    });
+    return all;
+  }
+
   // ------------------------------------------------------------------ 插件市场
   /* 插件市场取文本：清单 index.json 和插件代码 .js 都从这里过。
    *
    * 🔴 2026-11-28 U118：用户定的是「插件只能在 GitHub 上下载」。这条通道拿到的东西
    *    会被当代码执行，所以**域名白名单是唯一的门** —— 不写 Gitee 备援，
    *    也不接受调用方随便传个地址进来。多一个源，就多一个能改 App 行为的地方。
-   * 🔴 512KB 上限：插件就是个界面小组件，正常十几 KB。超了要么放错文件，
-   *    要么被人塞了别的东西 —— 宁可装不上。
+   * 🔴 2026-11-29：**取消大小上限**（原来是 512KB → 2MB）。用户要的就是不设上限：
+   *    把主题背景图 base64 内联进单文件是很自然的写法，一份 6 主题的插件就 910KB
+   *    （酱菜通美化 932044 字符），硬闸只会把正常投稿挡在门外，还让人以为是网络问题。
+   * 🔴 真正的天花板不在这里，而在原生桥：整份文件经 JSONObject.quote 之后**一次性**
+   *    evaluateJavascript 回传，910KB 会变成约 938K 字符一起塞回去（还没在真机上
+   *    验过这条）。再大必须改成「原生下载落盘 + JS 从本地读」或分块传输，
+   *    否则会卡在桥上 —— 那是独立一轮的事。
+   *    所以这里只做 size / sha256 校验，不做拦截；装不装得上交给桥。
    * 🔴 走 http() 而不是 fetch()：WebView 里跨域会被拦，原生这条路没有 CORS 这回事。
    */
   var PLUGIN_HOSTS = ['raw.githubusercontent.com', 'github.com', 'objects.githubusercontent.com'];
-  var PLUGIN_MAX = 512 * 1024;
   async function pluginFetch(url) {
     var u = String(url || '').trim();
     if (!/^https:\/\//i.test(u)) return { ok: false, error: '地址不安全' };
@@ -302,7 +365,6 @@
     if (!r || Number(r.status) !== 200) return { ok: false, error: '没连上 GitHub' };
     var t = String(r.body || '');
     if (!t) return { ok: false, error: '取到的是空的' };
-    if (t.length > PLUGIN_MAX) return { ok: false, error: '文件太大' };
     return { ok: true, body: t };
   }
 
@@ -8399,6 +8461,92 @@
                    canRelink: !!(cxp && cxp.u),
                    scan: cxScanState(), age: cxCacheAge() };
         }
+        if (path === '/api/cx/acct/list') {
+          // 多账号（2026-11-29）：只给元数据，jar 永远不出原生层。
+          var al = [];
+          try { al = JSON.parse(String(Android.cxAcctList() || '[]')); } catch (e) { al = []; }
+          var ac = '';
+          try { ac = String(Android.cxAcctCurrent() || ''); } catch (e2) { ac = ''; }
+          return { ok: true, list: al, current: ac, linked: cxHasLogin() };
+        }
+        if (path === '/api/cx/acct/save') {
+          // 把**当前登录态**存成一个账号；id 为空 = 新建。
+          if (typeof Android.cxAcctSave !== 'function') {
+            return { ok: false, error: '这个版本不支持多账号' };
+          }
+          var am = { label: String((body && body.label) || '').slice(0, 20) };
+          if (body && body.name) am.name = String(body.name).slice(0, 20);
+          var ar = '';
+          try {
+            ar = String(Android.cxAcctSave(String((body && body.id) || ''),
+                                          JSON.stringify(am)) || '');
+          } catch (e3) { return { ok: false, error: '保存失败' }; }
+          if (ar.indexOf('fail') === 0) {
+            return { ok: false, error: ar.replace(/^fail:\s*/, '') || '保存失败' };
+          }
+          var nid = '';
+          try { nid = String(Android.cxAcctCurrent() || ''); } catch (e4) { nid = ''; }
+          return { ok: true, id: nid, soft: ar === 'soft' };
+        }
+        if (path === '/api/cx/acct/switch') {
+          if (typeof Android.cxAcctSwitch !== 'function') {
+            return { ok: false, error: '这个版本不支持多账号' };
+          }
+          var sw = '';
+          try { sw = String(Android.cxAcctSwitch(String((body && body.id) || '')) || ''); }
+          catch (e5) { return { ok: false, error: '切换失败' }; }
+          if (sw !== 'ok') return { ok: false, error: sw.replace(/^fail:\s*/, '') || '切换失败' };
+          /* 🔴 换号之后**上一号的缓存一条都不能留**：作业列表、收件箱、学号
+           * 都是按账号拿的，留着就会让 B 看到 A 的作业和老师的通知。
+           * 存的密码也一起清 —— 那是上一个号的，留着「重新连接」会登回旧账号。 */
+          cxPwdClear();
+          cxCacheClear();
+          cxMail = { at: 0, list: [], err: '', kind: '' };
+          CX_USER = '';
+          try { localStorage.removeItem(CXS.USERKEY); } catch (e6) { /* 无所谓 */ }
+          CX_SCAN.state = 'idle';
+          CX_SCAN.at = 0;
+          CX_SCAN.i = 0;
+          CX_SCAN.n = 0;
+          CX_SCAN.course = '';
+          CX_SCAN.phase = '';
+          CX_SCAN.err = '';
+          CX_SCAN.kind = '';
+          return { ok: true, current: String((function () {
+            try { return Android.cxAcctCurrent() || ''; } catch (e7) { return ''; }
+          })()) };
+        }
+        if (path === '/api/cx/acct/del') {
+          if (typeof Android.cxAcctDel !== 'function') {
+            return { ok: false, error: '这个版本不支持多账号' };
+          }
+          try { Android.cxAcctDel(String((body && body.id) || '')); }
+          catch (e8) { return { ok: false, error: '删除失败' }; }
+          // 删掉的正好是活动账号：罐子已被清空，界面不能还显示「登着」
+          if (!cxHasLogin()) {
+            cxPwdClear();
+            cxCacheClear();
+            cxMail = { at: 0, list: [], err: '', kind: '' };
+            CX_USER = '';
+            try { localStorage.removeItem(CXS.USERKEY); } catch (e9) { /* 无所谓 */ }
+            CX_SCAN.state = 'idle';
+          }
+          return { ok: true };
+        }
+        if (path === '/api/cx/acct/rename') {
+          if (typeof Android.cxAcctRename !== 'function') {
+            return { ok: false, error: '这个版本不支持多账号' };
+          }
+          var rr = '';
+          try {
+            rr = String(Android.cxAcctRename(String((body && body.id) || ''),
+                                             String((body && body.label) || '')) || '');
+          } catch (e10) { return { ok: false, error: '改名失败' }; }
+          if (rr.indexOf('fail') === 0) {
+            return { ok: false, error: rr.replace(/^fail:\s*/, '') || '改名失败' };
+          }
+          return { ok: true };
+        }
         if (path === '/api/cx/todo') {
           // 扫描要 60 秒，不能同步等。这里只读缓存 + 报进度，前端自己轮询。
           cxRestore();
@@ -8857,6 +9005,10 @@
         // ---------------- 检查更新（只读公开清单）----------------
         if (path === '/api/update/check') {
           return await updCheck(body && body.urls);
+        }
+        // 双源测速：只探前 64KB，给「去更新」一个先后顺序。
+        if (path === '/api/update/probe') {
+          return await updProbe(body && body.urls);
         }
         // 插件市场（U118）：清单和插件代码都只从 GitHub 取，域名白名单在 pluginFetch 里。
         if (path === '/api/plugin/fetch') {

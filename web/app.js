@@ -139,8 +139,8 @@ const ZL = { scan: false, sheet: false, billsTry: 0, billsOpen: false, prog: '',
    自动改成 build_apk.py 里的 VERSION_NAME / VERSION_CODE —— 这里照旧要写，
    但**不用手改**，改了也会被覆盖。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '1.0.5';
-const APP_CODE = 7;
+const APP_VERSION = '1.0.6';
+const APP_CODE = 8;
 
 /* 2026-11-23：这里原来有 HELP_URL（功能说明书，指向 hobson.cc/help/）。
    「说明」按钮删了，地址也一起删 —— 那一页是原作者站点的航院通说明书。 */
@@ -9717,6 +9717,8 @@ function cxAutoScan() {
 }
 
 function cxPaint() {
+  // 插件接管了这一页 ⇒ 整页交给它画，宿主下面那套一行都不跑。
+  if (plgViewOwner('cx')) { plgViewPaint('cx'); return; }
   const box = $('cxBody');
   if (!box) return;
   if (CX.state === null) {
@@ -13823,6 +13825,13 @@ const ABOUT_QQ = '1135309695';
  * 文案是正常软件话术，一句一件事，不写接口 / 版本号机制这类内部说法。
  */
 const BUILTIN_CHANGELOG = [
+  { v: '1.0.6', date: '2026-11-29', groups: [
+      { t: '插件市场更省事', items: [
+          '插件详情里的截图能看清了：按屏幕高度铺满，横着滑，下面写着「第几张 / 共几张」',
+          '插件文件不再限制大小，主题图大一点的插件也能装上',
+          '「去更新」会先看两个下载地址哪个快，从快的那个下'
+      ]}
+  ]},
   { v: '1.0.5', date: '2026-11-29', groups: [
       { t: '插件市场', items: [
           '点插件卡片能看详细介绍：作者、版本、大小、更新时间、装没装',
@@ -13900,8 +13909,44 @@ function updNewer(remote, cur) {
   return false;
 }
 
-/** 查一次更新。`silent` = 启动时自动查：有新版本只标状态、不弹窗打扰。 */
-async function checkUpdate(silent) {
+/* 2026-11-29：双源下载的选路。清单里可能带 urls（新格式），也可能只有 url
+ * （1.0.5 及更早的老清单）—— 两种都得能走。
+ * probed 是 /api/update/probe 的结果；测不到就退回清单原顺序，
+ * 绝不能让「测速失败」把「去更新」变成不可点。 */
+function updSourceOrder(info, probed) {
+  const base = [];
+  const add = (u) => {
+    const s = String(u || '').trim();
+    if (!/^https:\/\//i.test(s) || base.indexOf(s) >= 0) return;
+    base.push(s);
+  };
+  const src = (info && Array.isArray(info.urls) && info.urls.length) ? info.urls : [info && info.url];
+  src.forEach(add);
+  const ranked = (Array.isArray(probed) ? probed : [])
+    .filter((x) => x && x.url && base.indexOf(x.url) >= 0)
+    .sort((a, b) => (a.ok === b.ok
+      ? (Number(a.ms) || 0) - (Number(b.ms) || 0)
+      : (a.ok ? -1 : 1)))
+    .map((x) => x.url);
+  const out = [];
+  ranked.forEach((u) => { if (out.indexOf(u) < 0) out.push(u); });
+  base.forEach((u) => { if (out.indexOf(u) < 0) out.push(u); });
+  return out;
+}
+
+/** 按顺序试下载，第一个返回 'ok' 就停；返回真正开始下载的那个地址，全败返回 ''。
+ *  独立成函数是为了能在 tests/update-source.test.js 里直接测「首选失败换下一个」。 */
+async function updDownloadAll(urls, name, dl) {
+  const list = Array.isArray(urls) ? urls : [];
+  for (let i = 0; i < list.length; i++) {
+    let r = 'none';
+    try { r = dl(list[i], name); } catch (e) { r = 'fail'; }
+    if (r === 'ok') return list[i];
+  }
+  return '';
+}
+
+/** 查一次更新。`silent` = 启动时自动查：有新版本只标状态、不弹窗打扰。 */async function checkUpdate(silent) {
   if (NO_UPDATE) return { state: 'none', at: Date.now() };   // 测试版：绝不发请求
   if (!NATIVE) return UPDATE_LAST;          // 网页版没有这条数据通道
   const setStatus = (text) => {
@@ -14129,25 +14174,37 @@ function openWhatsNew(entry) {
     '<div class="about-log">' + (notes || '<div class="about-logline">修复一些问题</div>') + '</div>' +
     '<div class="sheetbtns"><button class="btn primary" id="updGo">去更新</button></div>';
   $('sheetMask').hidden = false;
-  $('updGo').addEventListener('click', () => {
+  $('updGo').addEventListener('click', async () => {
     // U125：先让 App 自己下载、自己起名，下完直接弹安装。
     // 🔴 不能交给浏览器：Gitee 的附件一律回 application/zip（文件其实是 .apk），
     //    手机下载器据此补后缀，用户下到的是「压缩包」，点开装不上。
     //    国内网络读不到 GitHub、落到 Gitee 备援的人躲不开这一步。
+    // 2026-11-29：清单里可能给了多条地址。先各探 64KB 测速，快的先试；
+    //    测速这条路挂了就按清单原顺序 —— 按钮任何时候都能点。
     const ver = String(info.version || APP_VERSION).replace(/[^0-9.]/g, '') || 'latest';
+    const name = 'jiangcaitong-' + ver + '.apk';
+    let order = updSourceOrder(info, null);
+    try {
+      const probed = await api('/api/update/probe', { urls: order });
+      if (Array.isArray(probed) && probed.length) order = updSourceOrder(info, probed);
+    } catch (e) { /* 探不到就按原顺序，不拦用户 */ }
+    if (!order.length) order = [info.url];
     const dl = (window.NativeApi && typeof NativeApi.downloadApk === 'function')
-      ? NativeApi.downloadApk(info.url, 'jiangcaitong-' + ver + '.apk')
-      : 'none';
-    if (dl === 'ok') {
-      toast('正在下载，完成后会弹安装（没弹就点通知栏那一条）', 4000);
-      return;
+      ? (u, n) => NativeApi.downloadApk(u, n) : null;
+    if (dl) {
+      const used = await updDownloadAll(order, name, dl);
+      if (used) {
+        toast('正在下载，完成后会弹安装（没弹就点通知栏那一条）', 4000);
+        return;
+      }
     }
-    // 下载器起不来（旧壳、存储满了、被系统拦）：退回原来的浏览器打开。
+    // 全部失败（旧壳、存储满了、被系统拦）：退回浏览器打开兜底地址。
+    const fallback = order[0] || info.url;
     const ok = (window.NativeApi && typeof NativeApi.openUrl === 'function')
-      ? NativeApi.openUrl(info.url) : false;
+      ? NativeApi.openUrl(fallback) : false;
     if (!ok) {
-      if (wtCopy(info.url)) toast('下载地址已复制，用浏览器打开即可');
-      else toast('下载地址：' + info.url, 6000);
+      if (wtCopy(fallback)) toast('下载地址已复制，用浏览器打开即可');
+      else toast('下载地址：' + fallback, 6000);
     }
   });
 }
@@ -21394,6 +21451,192 @@ function plgUndoKeys(pid) {
 }
 
 /** 交给插件的宿主面。不裁剪、不白名单 —— 想调什么直接调。 */
+/* ================================================================
+ * 插件整页接管（2026-11-29）
+ * ================================================================
+ *
+ * 插件能把宿主**已有的某一页**整个换掉（不是再加一页）。
+ * 现在只开了一格：`cx` —— 学习页里「学习通」那一块（#cxBody）。
+ *
+ * 🔴 装了就换、卸了就还：没装插件时这里一行都不跑，宿主那页一个字节不变。
+ *    所以「默认界面保持原样」和「插件装上变样」是同一套代码的两个状态，
+ *    不需要在宿主里做开关。
+ * 🔴 样式一律加 `#cxBody` 前缀再注入：插件写 `.card{...}` 也只作用于这一页，
+ *    不会把整个 App 的卡片改掉。
+ * 🔴 卸载插件时 plgViewDropPid 会把 DOM、样式、定时器一起撤掉，
+ *    然后按老路重画一次 —— 不留半张插件界面在屏幕上。
+ */
+
+/** name → { pid, def, timer } */
+const PLG_VIEWS = {};
+
+/** 现在开放的接管位：名字 → 宿主那一页的容器 id。 */
+const PLG_VIEW_SLOT = { cx: 'cxBody' };
+
+/** 这一页归谁管？返回插件 id（空串 = 宿主自己画）。
+ *  🔴 插件被卸掉但 DOM 还挂着：视同没接管，顺手把那页还回去。 */
+function plgViewOwner(name) {
+  const v = PLG_VIEWS[String(name || '')];
+  if (!v) return '';
+  const inst = pluginInstalled();
+  if (!inst[v.pid]) {
+    plgViewRestore(name);
+    return '';
+  }
+  return v.pid;
+}
+
+/** 注入 / 撤掉插件样式。 */
+function plgViewStyle(pid, css, scopeSel) {
+  const id = 'plgv-css-' + pid;
+  let el = document.getElementById(id);
+  if (!css) {
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    return;
+  }
+  if (!el) {
+    el = document.createElement('style');
+    el.id = id;
+    (document.head || document.documentElement).appendChild(el);
+  }
+  // 🔴 参数顺序是 (css, scope) —— 和卡片那套共用同一个函数。
+  el.textContent = plgScopeCss(String(css || ''), String(scopeSel || ''));
+}
+
+/** 给这一页挂事件：`data-act` 交给插件的 on[名字]。
+ *  只挂一次（容器不随重画换掉，只换内层 innerHTML）。 */
+function plgViewWire(name, box, def) {
+  if (box.dataset.plgvWired) return;
+  box.dataset.plgvWired = '1';
+  const fire = (ev) => {
+    const t = ev.target;
+    const hit = (t && t.closest) ? t.closest('[data-act]') : null;
+    if (!hit || !box.contains(hit)) return;
+    const act = hit.getAttribute('data-act');
+    const fn = def.on && def.on[act];
+    if (typeof fn !== 'function') return;
+    try { fn(hit, ev); }
+    catch (e) { toast('插件出了点问题：' + ((e && e.message) || e)); }
+    // 点了按钮就重画一次（输入框的 input 事件不重画，否则光标会跳）
+    if (ev.type === 'click') {
+      const tag = (hit.tagName || '').toUpperCase();
+      if (tag !== 'INPUT' && tag !== 'LABEL' && tag !== 'TEXTAREA') {
+        try { plgViewPaint(name); } catch (e2) { /* 画坏了上面已经有 toast */ }
+      }
+    }
+  };
+  box.addEventListener('click', fire);
+  box.addEventListener('change', fire);
+}
+
+/** 画。没接管就返回 false，交给宿主自己那套。 */
+function plgViewPaint(name) {
+  const v = PLG_VIEWS[String(name || '')];
+  if (!v) return false;
+  const slotId = PLG_VIEW_SLOT[name];
+  const box = slotId ? $(slotId) : null;
+  if (!box) return false;
+  const def = v.def || {};
+
+  let inner = box.querySelector('.plgv-in');
+  if (!inner) {
+    box.innerHTML = '';
+    inner = document.createElement('div');
+    inner.className = 'plgv-in';
+    box.appendChild(inner);
+    plgViewStyle(v.pid, def.css || '', slotId ? ('#' + slotId) : '');
+    plgViewWire(name, box, def);
+    if (typeof def.mount === 'function') {
+      try { def.mount(box); } catch (e) { /* 挂不上就少个定时器 */ }
+    }
+  }
+
+  let raw = '';
+  try {
+    raw = (typeof def.html === 'function') ? String(def.html() || '') : String(def.html || '');
+  } catch (e) {
+    raw = '<div class="plgv-err">这一页画不出来：' +
+      esc(String((e && e.message) || e)) + '</div>';
+  }
+  if (inner.__sig !== raw) {
+    inner.__sig = raw;
+    inner.innerHTML = raw;
+  }
+
+  // 自动重画（倒计时之类）。refresh 单位毫秒，0 = 不自动。
+  const ms = Number(def.refresh) || 0;
+  if (v.timer) { clearInterval(v.timer); v.timer = 0; }
+  if (ms > 0) v.timer = setInterval(() => { try { plgViewPaint(name); } catch (e) { /* 下次再画 */ } }, ms);
+  return true;
+}
+
+/** 把这一页还给宿主：撤 DOM、撤样式、撤定时器，然后按老路重画一次。 */
+function plgViewRestore(name) {
+  const n = String(name || '');
+  const v = PLG_VIEWS[n];
+  if (v && v.timer) clearInterval(v.timer);
+  delete PLG_VIEWS[n];
+  const pid = v && v.pid;
+  if (pid) plgViewStyle(pid, '');
+  const slotId = PLG_VIEW_SLOT[n];
+  const box = slotId ? $(slotId) : null;
+  if (box) {
+    box.innerHTML = '';
+    delete box.dataset.plgvWired;
+  }
+  if (n === 'cx') { try { cxPaint(); } catch (e) { /* 画不出来下次再画 */ } }
+  return true;
+}
+
+/** 某个插件被卸掉了：它接管的页全部还回去。 */
+function plgViewDropPid(pid) {
+  Object.keys(PLG_VIEWS).forEach((n) => {
+    if (n === '__last') return;
+    if (PLG_VIEWS[n] && PLG_VIEWS[n].pid === pid) plgViewRestore(n);
+  });
+}
+
+/* ---- 带登录态的请求（插件用） ----
+ *
+ * 1.0.5 的原生层没有专门的「插件请求」接口，但 `Android.req2` 一直都在，
+ * cookie 也一直在 Java 那个罐子里 —— 所以这里包一层：**自己的 id 先认，
+ * 其余原样交回给 native.js**，两边不抢号。
+ */
+const PLG_HTTP = { seq: 0, wait: {}, wrapped: false };
+
+function plgHttp(method, url, body, referer, headers) {
+  return new Promise((resolve, reject) => {
+    const A = window.Android;
+    if (!A || typeof A.req2 !== 'function') {
+      reject(new Error('这个壳发不了请求'));
+      return;
+    }
+    if (!PLG_HTTP.wrapped) {
+      const prev = window.__nativeDone;
+      window.__nativeDone = function (id, text) {
+        const p = PLG_HTTP.wait[id];
+        if (p) {
+          delete PLG_HTTP.wait[id];
+          try { p.resolve(JSON.parse(text)); } catch (e) { p.reject(e); }
+          return;
+        }
+        if (typeof prev === 'function') return prev(id, text);
+      };
+      PLG_HTTP.wrapped = true;
+    }
+    const id = 'plg' + (++PLG_HTTP.seq);
+    PLG_HTTP.wait[id] = { resolve: resolve, reject: reject };
+    let hj = '';
+    if (headers) { try { hj = JSON.stringify(headers); } catch (e0) { hj = ''; } }
+    try {
+      A.req2(id, method, url, body || '', referer || '', hj);
+    } catch (e) {
+      delete PLG_HTTP.wait[id];
+      reject(new Error('请求没发出去：' + e));
+    }
+  });
+}
+
 function pluginHost(pid) {
   const note = (k) => plgNoteKey(pid, k);
   const doc = document;
@@ -21527,6 +21770,91 @@ function pluginHost(pid) {
     native: (typeof NativeApi !== 'undefined') ? NativeApi : null,
     android: (typeof Android !== 'undefined') ? Android : (window.Android || null),
     version: APP_VERSION,
+    /** 宿主接口版本。插件用 `if (host.api >= 2)` 判断新接口在不在，
+     *  别靠 App 版本号猜 —— 版本号是给用户看的。
+     *  1 = 1.0.5 那套（card / page / route / nav / cfg / http / cx 只读）
+     *  2 = 1.0.6：多账号（cx.accounts / acctSave / acctSwitch / acctDel）+ view.replace */
+    api: 2,
+    /** 整页接管：现在只开 `cx`（学习页的「学习通」那一块）。 */
+    view: {
+      replace(name, def) {
+        const n = String(name || '');
+        if (!PLG_VIEW_SLOT[n]) return false;
+        PLG_VIEWS[n] = { pid: pid, def: def || {}, timer: 0 };
+        try { plgViewPaint(n); } catch (e) { /* 画不出来下次再画 */ }
+        return true;
+      },
+      paint(name) { return plgViewPaint(String(name || '')); },
+      restore(name) { return plgViewRestore(String(name || '')); },
+      has(name) { return !!plgViewOwner(String(name || '')); },
+      slots() { return Object.keys(PLG_VIEW_SLOT); },
+    },
+    /** 宿主那份学习通数据（和签到卡、顶部提醒同一个源）。 */
+    cx: {
+      state() { return CX.state; },
+      data() { return CX.data; },
+      signs() { return (CX.data && Array.isArray(CX.data.signs)) ? CX.data.signs : []; },
+      items() { return (CX.data && Array.isArray(CX.data.items)) ? CX.data.items : []; },
+      done() { return (CX.data && Array.isArray(CX.data.doneItems)) ? CX.data.doneItems : []; },
+      /** 认不出类别的活动（抢答 / 白板 / 教案这些都在这儿）。 */
+      others() { return (CX.data && Array.isArray(CX.data.otherItems)) ? CX.data.otherItems : []; },
+      scan() { return CX.scan; },
+      user() { return CX.user; },
+      open(it) { try { return !!cxSignOpen(it); } catch (e) { return false; } },
+      rescan(force) {
+        try { cxScanStart(true, !!force); return true; } catch (e) { return false; }
+      },
+      /* 多账号（2026-11-29）：账号 = 一份 cookie 快照 + 身份，快照只在原生层，
+       * 宿主和插件都只拿得到「有哪些号、哪个在用」。
+       * 🔴 同一时刻只有一个活动账号（罐子是进程级的）：切号会清掉上一号的
+       *    缓存 / 收件箱 / 存的密码，调用方切完要重新 scan 一次。 */
+      accounts() {
+        try {
+          if (typeof Android === 'undefined' || !Android.cxAcctList) return [];
+          return JSON.parse(String(Android.cxAcctList() || '[]'));
+        } catch (e) { return []; }
+      },
+      acctCurrent() {
+        try {
+          if (typeof Android === 'undefined' || !Android.cxAcctCurrent) return '';
+          return String(Android.cxAcctCurrent() || '');
+        } catch (e) { return ''; }
+      },
+      /** 把当前登录态存成一个号；id 传空 = 新建。 */
+      acctSave(label, id) {
+        return api('/api/cx/acct/save', { label: String(label || ''), id: String(id || '') });
+      },
+      acctSwitch(id) {
+        return api('/api/cx/acct/switch', { id: String(id || '') });
+      },
+      acctDel(id) {
+        return api('/api/cx/acct/del', { id: String(id || '') });
+      },
+      acctRename(id, label) {
+        return api('/api/cx/acct/rename', { id: String(id || ''), label: String(label || '') });
+      },
+    },
+    /** 借宿主的取景框扫码（相机和识别宿主已经做过了）。 */
+    qr: {
+      ready() {
+        const w = window;
+        if (typeof w.wtScanOpen !== 'function' || !w.WT_SCAN) return false;
+        if (typeof w.wtScanReady === 'function') {
+          try { return !!w.wtScanReady(); } catch (e) { return false; }
+        }
+        return true;
+      },
+      open(cb) {
+        const w = window;
+        if (typeof w.wtScanOpen !== 'function' || !w.WT_SCAN) return false;
+        w.WT_SCAN.onText = cb;
+        try { w.wtScanOpen(); return true; } catch (e) { return false; }
+      },
+    },
+    /** 带登录态的请求（cookie 在原生层，JS 看不到也不需要看到）。 */
+    http(method, url, body, referer, headers) {
+      return plgHttp(method, url, body, referer, headers);
+    },
     toast(msg, ms) { toast(String(msg || ''), ms || 2000); },
     $(sel, root) { return (root || doc).querySelector(sel); },
     $$(sel, root) { return qsa(sel, root); },
@@ -22078,7 +22406,12 @@ function pluginRemove(id) {
   delete has[id];
   store.set(KEY.plugins, has);
   store.del(pluginCodeKey(id));
+  // 预装过的插件：卸了就记住「不要了」，开机别再装回来。
+  store.set('zt.plg.off.' + id, true);
   const wid = 'plg:' + id;
+  // 底线 ①：它接管的页先还给宿主（DOM、样式、定时器一起撤，
+  // 撤完那一页会按老路重画一次 —— 不留半张插件界面在屏幕上）。
+  try { plgViewDropPid(id); } catch (e) { /* 没接管就不用还 */ }
   // 底线 ②（U132）：外观样式先摘掉。
   try { pluginStyleApply(wid, ''); } catch (e) { /* 没样式就不用摘 */ }
   const on = lifeOn();
@@ -22115,7 +22448,11 @@ function pluginByLine(p) {
    *    把作者写成「贡献者」。 */
   let role = String(p.role || '').slice(0, 6);
   if (!role && by && by.toLowerCase() === String(UPDATE_OWNER).toLowerCase()) role = '作者';
-  const who = esc(by ? '@' + by : '社区提交');
+  /* 2026-11-29：by 是化名时不要加 @。以前会渲染成「@王小明」，看起来像
+   * GitHub 帐号，点又点不开，投稿人会以为是自己填错了。GitHub 帐号只可能是
+   * ASCII 字母数字和连字符 —— 按这个判断比按 role 猜更靠谱（没写 role 也能对）。 */
+  const ghLike = /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(by);
+  const who = esc(by ? (ghLike ? '@' + by : by) : '社区提交');
   return who +
     (role ? '<span class="plg-role">' + esc(role) + '</span>' : '') +
     (when ? '<span class="plg-at"> · ' + esc(when) + '</span>' : '');
@@ -22193,7 +22530,12 @@ function openPluginDetail(id) {
     (p && p.shots && p.shots.length
       ? '<div class="plg-shots">' + p.shots.map((u, i) =>
           '<img src="' + esc(u) + '" alt="' + esc(name) + ' 的截图 ' + (i + 1) +
-          '" loading="lazy">').join('') + '</div>'
+          '" data-i="' + i + '" loading="lazy">').join('') + '</div>' +
+        /* 2026-11-29：横滑时给个页码。第二张以前只在右边缘露 10px，
+         * 用户根本看不出还能往右滑；只有 1 张时这行不出现。 */
+        (p.shots.length > 1
+          ? '<div class="plg-shots-idx" data-n="' + p.shots.length + '">1 / ' + p.shots.length + '</div>'
+          : '')
       : '') +
     '<div class="plg-det-kv">' +
       '<div><span>作者</span><b>' + (p ? pluginByLine(p) : '本机安装') + '</b></div>' +
@@ -22213,6 +22555,22 @@ function openPluginDetail(id) {
     '</div>';
   $('sheetMask').hidden = false;
   pluginShotWire($('sheetBody'));
+
+  /* 2026-11-29：详情里截图是横着滑的，滑到第几张要写出来。
+   * 除数用「图宽 + gap」：.plg-shots 的 gap 是 10px，只除图宽的话滑到后面会提前跳号。 */
+  const shotsBox = $('sheetBody').querySelector('.plg-shots');
+  const shotsIdx = $('sheetBody').querySelector('.plg-shots-idx');
+  if (shotsBox && shotsIdx) {
+    const total = parseInt(shotsIdx.dataset.n, 10) || 0;
+    shotsBox.addEventListener('scroll', () => {
+      const im = shotsBox.querySelector('img');
+      if (!im || !total) return;
+      const step = im.getBoundingClientRect().width + 10;
+      if (!step) return;
+      const n = Math.max(1, Math.min(total, Math.round(shotsBox.scrollLeft / step) + 1));
+      shotsIdx.textContent = n + ' / ' + total;
+    }, { passive: true });
+  }
 
   const act = $('plgDetAct');
   if (act) {
@@ -22351,8 +22709,95 @@ function openPluginSubmit() {
 
 /** 开机：把装着的插件挂回去（不联网），再悄悄看一眼有没有新版。
  *  🔴 不联网那一次一定要先做：网断着的时候插件也得照样能用。 */
+/** 随包预装的插件（2026-11-29）。
+ *
+ * 为什么要它：插件市场是从远端清单装的，而「学习界面」这一版要的是
+ * 「装上 App 就换界面」，不能等上架。预装 = 装完就有效果，
+ * 用户在「我的 → 插件」里照样能看到、也能卸。
+ *
+ * 🔴 卸过一次就再也不装回来：卸载会写一个 off 标记，这里跳过。
+ *    不写的话，用户卸了、重启又冒出来 —— 那是最招人烦的一种行为。
+ */
+function pluginBootBuiltin() {
+  // 🔴 没有这份文件（老包 / 文件丢了）也要继续走：撤回那一半靠的是「包里没有它」，
+  //    不是「有一份清单」。判成 `undefined` 直接 return 的话，装上就撤不掉了。
+  const pack = (window.__BUILTIN_PLUGINS__ && typeof window.__BUILTIN_PLUGINS__ === 'object')
+    ? window.__BUILTIN_PLUGINS__ : {};
+  const inst = pluginInstalled();
+  let added = 0;
+
+  // 先撤掉「以前预装过、这个包里已经没有」的那些。
+  //
+  // 🔴 和「用户卸载」是两件事：这里撤掉**不写 off 标记**（下次再预装它还得能装），
+  //    也不动用户自己从市场装的那些（它们没有 builtin 标记）。
+  //    不写这一步的话，新包里明明没有这个插件，手机上却还挂着一个 ——
+  //    那是最容易让人以为「改了没生效」的情况。
+  let dropped = 0;
+  Object.keys(inst).forEach((id) => {
+    const rec = inst[id];
+    if (!rec || !rec.builtin) return;
+    if (pack[id]) return;
+    // 🔴 先记账、再清 UI：清理那几句会碰到卡片系统 / 样式 / 整页接管，
+    //    任何一处抛错都不该让「记录里还留着它」—— 记录留着就等于没撤。
+    delete inst[id];
+    try { store.del(pluginCodeKey(id)); } catch (e) { /* 代码删不掉不影响记录 */ }
+    dropped++;
+    try { plgViewDropPid(id); } catch (e) { /* 没接管就不用还 */ }
+    try { pluginStyleApply('plg:' + id, ''); } catch (e) { /* 没样式就不用摘 */ }
+    try {
+      const wid = 'plg:' + id;
+      delete PLG_W[wid];
+      const host0 = $('lifeWidgets');
+      const el = host0 && host0.querySelector('[data-life="' + wid + '"]');
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+      const i = LIFE_WIDGETS.findIndex((w) => w.id === wid);
+      if (i >= 0) LIFE_WIDGETS.splice(i, 1);
+    } catch (e) { /* 卡片没挂上就不用摘 */ }
+    appLog('撤回预装插件：' + (rec.name || id));
+  });
+  if (dropped) {
+    store.set(KEY.plugins, inst);
+    try { pluginMountCards(); } catch (e) { /* 卡片挂不上不影响整页 */ }
+    try { renderLifeWidgets(); } catch (e) { /* 生活页没开也不影响 */ }
+    try { pluginPaintEntry(); } catch (e) { /* 同上 */ }
+    try { cxPaint(); } catch (e) { /* 学习页可能还没画 */ }
+  }
+
+  Object.keys(pack).forEach((id) => {
+    const it = pack[id] || {};
+    if (inst[id]) return;                                   // 已经装着
+    if (store.get('zt.plg.off.' + id, false)) return;        // 用户卸过
+    const src = String(it.src || '');
+    if (!src) return;
+    try {
+      const def = pluginParse(src, {
+        id: id, name: it.name || id, tag: it.tag || '插件', ver: String(it.ver || '')
+      });
+      if (!def) return;
+      if (!store.set(pluginCodeKey(id), src)) return;
+      inst[id] = {
+        ver: String(it.ver || ''), code: Number(it.code) || 0, size: src.length,
+        name: String(it.name || id), at: Math.floor(Date.now() / 1000),
+        builtin: true          // 预装来的：包里没有它时自动撤掉
+      };
+      store.set(KEY.plugins, inst);
+      added++;
+      appLog('预装插件：' + (it.name || id));
+    } catch (e) {
+      appLog('预装插件失败：' + ((e && e.message) || e));
+    }
+  });
+  if (added) {
+    try { pluginMountCards(); } catch (e) { /* 卡片挂不上不影响整页接管 */ }
+    try { renderLifeWidgets(); } catch (e) { /* 生活页没开也不影响 */ }
+    try { pluginPaintEntry(); } catch (e) { /* 同上 */ }
+  }
+}
+
 function pluginBoot() {
   try { pluginPageWire(); } catch (e) { appLog('插件页初始化失败：' + ((e && e.message) || e)); }
+  // 预装的先装上，再挂卡片 —— 顺序反了的话第一帧卡片是空的。
+  try { pluginBootBuiltin(); } catch (e) { appLog('预装插件初始化失败：' + ((e && e.message) || e)); }
   try { pluginMountCards(); } catch (e) { appLog('插件挂载失败：' + ((e && e.message) || e)); }
   pluginPaintEntry();
   // 悄悄查一次清单：只为了让「我的」那行能显示「N 个可更新」，失败不打扰。

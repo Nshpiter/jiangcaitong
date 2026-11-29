@@ -1931,6 +1931,8 @@
 <!-- 江财金智数据层：只在 APK 里加载（无 Android 桥时自己 return），优先于 native.js 的上游逻辑 -->
 <script defer src="jxufe_native.js"></script>
 <script defer src="ai.js"></script>
+<!-- 随包预装的插件（tools/embed_builtin.py 生成） -->
+<script defer src="builtin_plugins.js"></script>
 <script defer src="app.js"></script>
 </body>
 </html>

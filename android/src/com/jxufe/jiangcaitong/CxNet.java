@@ -248,6 +248,33 @@ public final class CxNet {
         return false;
     }
 
+    /** 清掉学习通那几个域（*chaoxing.com）的 cookie，返回清掉的条数。
+     *
+     *  🔴 只清 java.net 的罐子，**不碰 WebView 那份** —— 学习通的请求全走 req2，
+     *     用的是 java.net；把 WebView 一起清掉会顺手带走门户的 CASTGC。 */
+    public static int clearCookies() {
+        try {
+            CookieStore store = store();
+            if (store == null) return 0;
+            int n = 0;
+            // 先复制一份：边遍历边 remove 会抛 ConcurrentModificationException
+            for (URI u : new java.util.ArrayList<URI>(store.getURIs())) {
+                for (HttpCookie ck : new java.util.ArrayList<HttpCookie>(store.get(u))) {
+                    String dom = ck.getDomain();
+                    // endsWith 就够了：`.chaoxing.com` / `passport2.chaoxing.com`
+                    // / `mooc1.chaoxing.com` 全都命中
+                    if (dom != null && dom.endsWith("chaoxing.com")) {
+                        store.remove(u, ck);
+                        n++;
+                    }
+                }
+            }
+            return n;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     private static CookieStore store() {
         CookieHandler h = CookieHandler.getDefault();
         if (!(h instanceof CookieManager)) return null;

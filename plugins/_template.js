@@ -50,6 +50,24 @@
  *    plugin.host.win / doc / $ / $$        浏览器那一套
  *    plugin.host.toast(文字)               弹一句
  *
+ *    🔴 先看接口版本：plugin.host.api（数字）。新接口只往上加，不改旧的 ——
+ *       1 = 1.0.5 那套；2 = 1.0.6（多了 view.replace 和学习通多账号）。
+ *       要用比较新的能力，先判断 if (plugin.host.api >= 2)，
+ *       别拿 App 版本号猜（那是给用户看的）。
+ *
+ *    学习通（plugin.host.cx）—— 只读数据 + 换号，登录仍走宿主那一套：
+ *    plugin.host.cx.user()                 现在登的是谁（'' = 没登）
+ *    plugin.host.cx.state() / data()       宿主那份学习通数据（签到 / 作业 / 考试）
+ *    plugin.host.cx.accounts()             本机存了几个号：[{id,label,uid,name,fid,at}]
+ *    plugin.host.cx.acctCurrent()          当前用哪个号（'' = 单账号 / 没存过）
+ *    await plugin.host.cx.acctSave('备注') 把**当前登录态**存成一个号
+ *    await plugin.host.cx.acctSwitch(id)   切到这个号（会清掉上一号的缓存）
+ *    await plugin.host.cx.acctDel(id)      删掉一个号
+ *    await plugin.host.cx.acctRename(id,'新备注')
+ *    🔴 同一时刻只有一个活动号：cookie 罐子是整个进程共用的一份。
+ *       切号会清掉上一号的作业缓存、收件箱和存的密码，切完要 cx.rescan()。
+ *    🔴 拿不到 cookie：jar 只在原生加密存储里，插件只能看到「有哪些号」。
+ *
  *    还有原来那几个顺手的小接口：
  *    plugin.data(键, 值)   存 / 读自己的数据（只写一个参数就是读）
  *    plugin.week()         现在是第几周

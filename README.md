@@ -16,7 +16,12 @@
 
 ## 下载与安装
 
-到本仓库的 [Releases](../../releases) 页面下载最新的 `jiangcaitong-x.x.x.apk`，传到手机上安装即可。
+国内直连 GitHub 经常不稳，装包优先走 Gitee 镜像：
+
+- **Gitee（推荐）**：<https://gitee.com/vesper-a11y/jiangcaitong/releases>
+- **GitHub**：本仓库的 [Releases](../../releases)
+
+两边的 `jiangcaitong-x.x.x.apk` 是同一个包。下载后传到手机上安装即可。
 
 - 安卓 8.0 及以上。
 - 首次安装需要在系统设置里允许「安装未知来源应用」。

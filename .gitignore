@@ -1,6 +1,10 @@
 # 构建产物
 android/build/
 android/dist/
+# 改大动作前留的本机回滚副本（_backup_before_u127、_backup_cxsign_… ）。
+# 这些是「万一改坏了」用的，不是源码，别进仓库：体积大、还会把旧代码带回公开快照。
+_backup*/
+_backup*
 
 # 本地依赖（2026-11-23）。只有冒烟测试用得到 jsdom，装一次 18MB、1400 多个文件。
 # 🔴 之前它被误提交进仓库了（占全部文件的九成），开源前必须挡住：
@@ -15,7 +19,7 @@ __pycache__/
 
 # 本机的 Android SDK / build-tools / JDK（2026-11-23）。
 # 一整套一个多 G，全是公开可下载的东西，进仓库只会把 .git 撑爆。
-# build_apk.py 按「HYT_SDK 环境变量 → .work-hangyuantong/_lab/out/sdk →
+# build_apk.py 按「HYT_SDK 环境变量 → .work-jiangcaitong/_lab/out/sdk →
 # 上一层的 _lab/out/sdk」这三处找，所以放哪一层都行。
 _lab/
 

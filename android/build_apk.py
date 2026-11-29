@@ -95,8 +95,8 @@ CNB_APK_NAME = "酱菜通.apk"
 #    现在 sync_version() 会在打包前把这两处按这里的值重写（见那个函数的注释）。
 # CI（.github/workflows/release.yml）用环境变量从 tag 注入版本；本地打包用写死的值。
 # 🔴 versionCode 公式 = 主*10000 + 次*100 + 修订（tag v1.2.3 → 10203）。
-VERSION_NAME = os.environ.get("JCT_VERSION_NAME", "1.0.4")
-VERSION_CODE = int(os.environ.get("JCT_VERSION_CODE", "6"))
+VERSION_NAME = os.environ.get("JCT_VERSION_NAME", "1.0.6")
+VERSION_CODE = int(os.environ.get("JCT_VERSION_CODE", "8"))
 PKG = "com.jxufe.jiangcaitong"
 
 # 2026-11-01：`--debug` 让 APK 带 debuggable=true（aapt2 的 --debug-mode）。
@@ -575,6 +575,12 @@ def stage_assets(beta=False):
         if f.name in CONSOLE_FILES:
             continue                       # 控制台整个不进包
         shutil.copy2(f, dst / f.name)
+    # 许可证随包：Apache-2.0 要求分发时给出 LICENSE 副本，NOTICE 里有上游 MIT
+    # 声明与第三方组件清单（§4(d)）。缺文件不算致命，网页版照样能用，所以不拦。
+    for name in ("LICENSE", "NOTICE"):
+        src = MOBILE / name
+        if src.exists():
+            shutil.copy2(src, dst / name)
     # 索引页里那四段（入口按钮 / 那一页 / 样式 / 脚本）一起剪掉。
     p = dst / "index.html"
     p.write_text(strip_console_html(p.read_text(encoding="utf-8")),

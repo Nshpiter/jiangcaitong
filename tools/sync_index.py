@@ -157,6 +157,11 @@ def main():
     for pid, (ver, rel, text) in files.items():
         size = len(text.encode('utf-16-le')) // 2      # UTF-16 码元数，同 App 的 text.length
         sha = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        # 2026-11-29 U136：App 端已取消大小上限（以前 512KB → 2MB），这里就**不加拦截**。
+        # 只提醒一句：首次下载会慢，而且整份文件要一次性过原生桥（evaluateJavascript）。
+        if size > 10 * 1024 * 1024:
+            print('注意：%s 有 %.1f MB，App 已无上限但首次下载会比较慢'
+                  % (pid, size / 1024.0 / 1024.0))
         prev = by_id.get(pid)
         shots = shots_of(pid)
 

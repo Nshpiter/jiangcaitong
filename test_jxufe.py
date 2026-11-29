@@ -12,7 +12,7 @@ import sys
 
 import jxufe_eams as jx
 
-SAMPLES = r"E:\JiangCaitong\.work-hangyuantong\jxufe_samples"
+SAMPLES = r"E:\JiangCaitong\.work-jiangcaitong\jxufe_samples"
 
 
 def read(name: str) -> str:
@@ -88,7 +88,7 @@ def test_semesters() -> bool:
 
 def test_crypto() -> bool:
     print("\n=== 3DES 与原 JS 对拍 ===")
-    script = r"E:\JiangCaitong\.work-hangyuantong\jxufe_scripts\jkingo.des.js"
+    script = r"E:\JiangCaitong\.work-jiangcaitong\jxufe_scripts\jkingo.des.js"
     if not os.path.exists(script):
         check("原始 JS 存在", False, script)
         return False

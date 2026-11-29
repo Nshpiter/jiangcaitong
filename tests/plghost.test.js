@@ -59,9 +59,10 @@ w.eval(fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8') + '\n' + [
 
 /* 一个「什么都想干」的插件：注册页、加导航、改配置、写存储、切页。 */
 const CODE_HOST = [
-  "const out = { ver: 0, page: false, nav: false, routed: '', navList: [], hostKeys: [] };",
+  "const out = { ver: 0, api: 0, page: false, nav: false, routed: '', navList: [], hostKeys: [] };",
   "try {",
   "  out.ver = plugin.host.version;",
+  "  out.api = plugin.host.api;",
   "  out.hostKeys = Object.keys(plugin.host).sort();",
   "  out.page = plugin.host.route.add({ name: 'plgroom', title: '空教室', html: '<p id=\"rm\">A101</p>' });",
   "  out.nav = plugin.host.nav.add({ tab: 'plgroom', label: '空教室' });",
@@ -99,7 +100,11 @@ const install = (id, code) => {
 
   const H = w.__H || {};
   ok(!H.err, '插件整段跑完没抛错' + (H.err ? '：' + H.err : ''));
-  ok(H.ver === '1.0.5', 'plugin.host.version 拿到宿主版本（' + H.ver + '）');
+  // 版本号跟着 APP_VERSION 走，写死具体版本会让每次发版都误报。
+  ok(typeof H.ver === 'string' && /^\d+\.\d+\.\d+$/.test(H.ver),
+    'plugin.host.version 拿到宿主版本（' + H.ver + '）');
+  // 接口版本是给插件判断能力用的，只增不减；1 = 1.0.5 基线，2 = 多账号 + view。
+  ok(typeof H.api === 'number' && H.api >= 2, 'plugin.host.api = ' + H.api + '（够不够用看它，不看 App 版本）');
   ok(H.hostKeys.indexOf('route') >= 0 && H.hostKeys.indexOf('nav') >= 0 &&
      H.hostKeys.indexOf('cfg') >= 0 && H.hostKeys.indexOf('store') >= 0 &&
      H.hostKeys.indexOf('native') >= 0, 'host 上有 route / nav / cfg / store / native：' + H.hostKeys.join(','));

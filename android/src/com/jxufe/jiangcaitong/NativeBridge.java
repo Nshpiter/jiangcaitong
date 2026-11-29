@@ -840,29 +840,49 @@ public class NativeBridge {
      */
     @JavascriptInterface
     public int cxClearCookies() {
-        try {
-            java.net.CookieHandler h = java.net.CookieHandler.getDefault();
-            if (!(h instanceof java.net.CookieManager)) return 0;
-            java.net.CookieStore store = ((java.net.CookieManager) h).getCookieStore();
-            int n = 0;
-            // 先复制一份：边遍历边 remove 会抛 ConcurrentModificationException
-            for (java.net.URI u
-                    : new java.util.ArrayList<java.net.URI>(store.getURIs())) {
-                for (java.net.HttpCookie ck
-                        : new java.util.ArrayList<java.net.HttpCookie>(store.get(u))) {
-                    String dom = ck.getDomain();
-                    // endsWith 就够了：`.chaoxing.com` / `passport2.chaoxing.com`
-                    // / `mooc1.chaoxing.com` 全都命中
-                    if (dom != null && dom.endsWith("chaoxing.com")) {
-                        store.remove(u, ck);
-                        n++;
-                    }
-                }
-            }
-            return n;
-        } catch (Throwable t) {
-            return 0;
-        }
+        // 逻辑搬到 CxNet 里了：多账号切换也要用同一份「只清学习通域」的实现。
+        return CxNet.clearCookies();
+    }
+
+    // ------------------------------------------------------------ 学习通多账号（2026-11-29）
+
+    /** 账号列表：只有元数据（label / uid / name / fid / at），永远不含 jar。 */
+    @JavascriptInterface
+    public String cxAcctList() {
+        return CxAcct.list();
+    }
+
+    @JavascriptInterface
+    public String cxAcctCurrent() {
+        return CxAcct.current();
+    }
+
+    /**
+     * 把当前登录态存成一个账号。
+     *
+     * @param id       空串 = 新建；非空 = 覆盖这个账号
+     * @param metaJson label / uid / name / fid
+     * @return "" 成功 / "soft" 备用加密 / "fail: 原因"
+     */
+    @JavascriptInterface
+    public String cxAcctSave(String id, String metaJson) {
+        return CxAcct.saveCurrent(id, metaJson);
+    }
+
+    /** 切账号。返回 "ok" / "fail: 原因"。jar 不进 JS，只在原生层搬。 */
+    @JavascriptInterface
+    public String cxAcctSwitch(String id) {
+        return CxAcct.switchTo(id);
+    }
+
+    @JavascriptInterface
+    public void cxAcctDel(String id) {
+        CxAcct.remove(id);
+    }
+
+    @JavascriptInterface
+    public String cxAcctRename(String id, String label) {
+        return CxAcct.rename(id, label);
     }
 
     /**

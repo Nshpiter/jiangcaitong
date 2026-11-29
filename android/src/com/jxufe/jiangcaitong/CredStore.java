@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.security.KeyStore;
@@ -61,6 +62,20 @@ public final class CredStore {
      * 少存一份密码就少一次「拿旧密码反复去撞」的机会。
      */
     private static final String FIELD_CX = "cx.cookies";
+    /**
+     * 学习通**多账号**：一个账号 = 一份 cookie 快照 + 身份（uid/name/fid）+ 备注。
+     *
+     * 🔴 jar 为什么不放 JS：插件跑在同一个 WebView 里，localStorage 对它全开。
+     *    账号快照里是会话票据，放进 localStorage 等于让每个插件都能把用户的
+     *    学习通登录态读走。所以元数据和 jar 都走原生加密存，JS 只拿得到
+     *    「存了几个号、叫什么、uid 是谁」，永远拿不到 jar 内容。
+     * 🔴 一个账号一格 pref：删账号只删自己那格，不会把别人的一起带走。
+     * 🔴 同一时刻只有一个「活动账号」（java.net 的罐子是全局的）。切号 = 存当前 →
+     *    清罐子 → 灌目标 → 校验；并发请求跨切换会串号，切换前必须等空闲。
+     */
+    private static final String FIELD_CX_ACCT = "cx.acct.meta";
+    private static final String FIELD_CX_ACCT_ONE = "cx.acct.jar.";
+    private static final String FIELD_CX_ACCT_CUR = "cx.acct.cur";
     /**
      * 江财教务的用户粘贴 cookie（真人浏览器登录后复制的 JSESSIONID 整串）。
      * 用同一套 Keystore 加密；服务端判失效时前端提示重贴，不自动拿旧值去撞。
@@ -158,6 +173,118 @@ public final class CredStore {
 
     public static void clearCx() {
         clearField(FIELD_CX);
+    }
+
+    // ------------------------------------------------------------ 学习通多账号
+
+    /** 账号列表（只有元数据，永远不含 jar）。解不开当空列表。 */
+    public static String cxAcctList() {
+        String json = loadPlain(FIELD_CX_ACCT);
+        if (json.isEmpty()) return "[]";
+        try {
+            return new JSONArray(json).toString();
+        } catch (Throwable t) {
+            return "[]";
+        }
+    }
+
+    /**
+     * 存一个账号（jar + 元数据），并把它设为当前账号。
+     *
+     * @param id        空串 = 新建；只允许字母数字下划线和连字符
+     * @param metaJson  里有 label / uid / name / fid 就用，其余字段忽略
+     * @return "" 成功（Keystore）/ "soft" 走了备用方式 / "fail: 原因"
+     */
+    public static String cxAcctSave(String id, String metaJson, String cookiesJson) {
+        if (cookiesJson == null || cookiesJson.isEmpty() || "[]".equals(cookiesJson)) {
+            return "fail: 没有可存的登录态";
+        }
+        String aid = id == null ? "" : id.trim();
+        if (aid.isEmpty()) aid = "a" + System.currentTimeMillis();
+        if (!aid.matches("[A-Za-z0-9_-]{1,32}")) return "fail: 账号标识不合法";
+
+        JSONObject meta = new JSONObject();
+        try {
+            if (metaJson != null && !metaJson.isEmpty()) meta = new JSONObject(metaJson);
+        } catch (Throwable ignored) {
+            // 元数据写坏了不该拦住存 jar —— 顶多这个账号没名字
+        }
+        try {
+            meta.put("id", aid);
+            meta.put("at", System.currentTimeMillis());
+        } catch (Throwable ignored) { }
+
+        String r1 = savePlain(FIELD_CX_ACCT_ONE + aid, cookiesJson);
+        if (r1.startsWith("fail")) return r1;
+
+        JSONArray out = new JSONArray();
+        boolean hit = false;
+        try {
+            JSONArray old = new JSONArray(cxAcctList());
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject o = old.optJSONObject(i);
+                if (o == null) continue;
+                if (aid.equals(o.optString("id", ""))) {
+                    out.put(meta);
+                    hit = true;
+                } else {
+                    out.put(o);
+                }
+            }
+        } catch (Throwable ignored) { }
+        if (!hit) {
+            if (out.length() >= 8) return "fail: 最多保存 8 个账号";
+            out.put(meta);
+        }
+        String r2 = savePlain(FIELD_CX_ACCT, out.toString());
+        if (r2.startsWith("fail")) {
+            if (!hit) clearField(FIELD_CX_ACCT_ONE + aid);   // 别留一个没人认领的 jar
+            return r2;
+        }
+        prefs().edit().putString(FIELD_CX_ACCT_CUR, aid).commit();
+        return (r1.isEmpty() && r2.isEmpty()) ? "" : "soft";
+    }
+
+    /** 取某个账号的 jar（解密）。标识不合法或解不开返回空串。 */
+    public static String cxAcctLoad(String id) {
+        String aid = id == null ? "" : id.trim();
+        if (!aid.matches("[A-Za-z0-9_-]{1,32}")) return "";
+        return loadPlain(FIELD_CX_ACCT_ONE + aid);
+    }
+
+    /** 删一个账号：jar、元数据、当前指针一起清。 */
+    public static void cxAcctDel(String id) {
+        String aid = id == null ? "" : id.trim();
+        if (!aid.matches("[A-Za-z0-9_-]{1,32}")) return;
+        clearField(FIELD_CX_ACCT_ONE + aid);
+        JSONArray out = new JSONArray();
+        try {
+            JSONArray old = new JSONArray(cxAcctList());
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject o = old.optJSONObject(i);
+                if (o == null || aid.equals(o.optString("id", ""))) continue;
+                out.put(o);
+            }
+        } catch (Throwable ignored) { }
+        if (out.length() == 0) clearField(FIELD_CX_ACCT);
+        else savePlain(FIELD_CX_ACCT, out.toString());
+        if (aid.equals(cxAcctCurrent())) clearField(FIELD_CX_ACCT_CUR);
+    }
+
+    public static String cxAcctCurrent() {
+        try {
+            return prefs().getString(FIELD_CX_ACCT_CUR, "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static void cxAcctSetCurrent(String id) {
+        String aid = id == null ? "" : id.trim();
+        if (!aid.matches("[A-Za-z0-9_-]{1,32}")) return;
+        try {
+            prefs().edit().putString(FIELD_CX_ACCT_CUR, aid).commit();
+        } catch (Throwable ignored) { }
     }
 
     /** 学习通账号密码。返回值和 save() 同构（'' 成功 / 'soft' / 'fail: 原因'）。 */

@@ -2522,17 +2522,29 @@ body::after {
   margin: 0 0 10px; padding: 10px 12px; border-radius: 8px;
   background: var(--line); font-size: 12px; line-height: 1.55; color: var(--sub);
 }
-/* 2026-11-29：样例截图。卡片上只露第一张，详情里横着滑看全部。 */
+/* 2026-11-29：样例截图。卡片上只露第一张，详情里横着滑看全部。
+ * 🔴 详情里的图**按高度定尺寸**，不按宽度。投稿截图是 780×1688（比例 2.16），
+ *    以前 width:78% + max-height:320 + contain 会把 780px 宽的图压成 148×320，
+ *    两侧各留 64px 灰边，字全糊。改成 height 驱动 + width:auto，图就能撑满高度。
+ * 🔴 卡片上的图仍是横条（cover），但 object-position 设为 top：宁可裁掉下半截，
+ *    也要露出标题和第一屏 —— 居中裁只会切到中间那块空白。 */
 .plg-shot { margin: 8px 0 2px; border-radius: 10px; overflow: hidden; background: var(--line); }
-.plg-shot img { display: block; width: 100%; max-height: 190px; object-fit: cover; }
+.plg-shot img { display: block; width: 100%; max-height: 190px; object-fit: cover; object-position: top; }
 .plg-shots {
-  display: flex; gap: 8px; overflow-x: auto;
-  margin: 12px -2px 16px; padding: 0 2px 2px;
+  display: flex; gap: 10px; overflow-x: auto;
+  margin: 12px -2px 6px; padding: 0 2px 2px;
   -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x mandatory;
 }
 .plg-shots img {
-  flex: 0 0 auto; width: 78%; max-height: 320px;
-  object-fit: contain; border-radius: 10px; background: var(--line);
+  flex: 0 0 auto; width: auto; height: min(52vh, 400px); max-width: 84%;
+  object-fit: contain; border-radius: 12px; background: var(--line);
+  scroll-snap-align: start;
+}
+/* 横滑页码「2 / 5」。只有 1 张时不出这行（见 app.js 的 plgDetSheet）。 */
+.plg-shots-idx {
+  margin: 0 2px 14px; text-align: center;
+  font-size: 12px; line-height: 1.2; letter-spacing: .04em; color: var(--sub);
 }
 /* 「我也做一个」（U119）：整行主色按钮，放在列表最下面。 */
 .plg-add { margin: 18px 0 6px; }

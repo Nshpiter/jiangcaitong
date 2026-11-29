@@ -83,7 +83,7 @@
 
 ```bash
 npm install
-npm test                        # smoke + update 两套，必须全绿
+npm test                        # tests/ 下全部用例（run-all 逐个跑），必须全绿
 node --check web/app.js
 node --check web/native.js
 node --check web/jxufe_native.js
@@ -103,10 +103,10 @@ node --check web/jxufe_native.js
 
 ### 🔴 给维护者：合并 PR 后必须同步回原仓库
 
-本项目是双仓库结构：开发在 `.work-hangyuantong`（含隐私，永不 push），
+本项目是双仓库结构：开发在 `.work-jiangcaitong`（含隐私，永不 push），
 公开的是从它导出的干净快照 `github-ready`。**PR 改的是 GitHub 上的快照，原仓库并不知道。**
 
-所以每次合并 PR 后，维护者必须把改动**手动应用回 `.work-hangyuantong`**，
+所以每次合并 PR 后，维护者必须把改动**手动应用回 `.work-jiangcaitong`**，
 否则下次发新版跑 `重建公开快照.py` 时，PR 的改动会被整个覆盖，白合并。
 
 推荐：合并后用 `Squash and merge`（一个功能一个提交，方便 cherry-pick 回原仓库）。
