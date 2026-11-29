@@ -1,7 +1,8 @@
 {
   "versionName": "1.0.5",
   "versionCode": 7,
-  "downloadUrl": "https://github.com/Vesper-a11y/jiangcaitong/releases/download/v1.0.5/jiangcaitong-1.0.5.apk",
+  "downloadUrl": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.5/jiangcaitong-1.0.5.apk",
+  "downloadUrlCn": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.5/jiangcaitong-1.0.5.apk",
   "changelog": [
     "点插件卡片能看详细介绍：作者、版本、大小、更新时间、装没装",
     "插件可以带样例截图，卡片露第一张，详情里能横着滑（最多 5 张）",
