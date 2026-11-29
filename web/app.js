@@ -14948,6 +14948,19 @@ $('wtTermsOk').addEventListener('click', () => { wtTermsOk(); });
  *  返回 true 表示「我处理了」，原生那边就不退出。
  */
 window.appBack = function () {
+  /* 学习助手（2026-11-29）：它是 ai.js 动态建的浮层，不改 CUR_PAGE，
+   * 所以以前走到最后一行就被当成「已经在课表了」，原生直接 finish() 退出软件。
+   * 顺序：设置页 → 对话层 → 才轮到下面那些浮层。 */
+  if ($('aiSettingsRoot') && !$('aiSettingsRoot').hidden) {
+    if (window.AI && typeof AI.closeSettings === 'function') AI.closeSettings();
+    else $('aiSettingsRoot').hidden = true;
+    return true;
+  }
+  if ($('aiChatRoot') && !$('aiChatRoot').hidden) {
+    if (window.AI && typeof AI.close === 'function') AI.close();
+    else $('aiChatRoot').hidden = true;
+    return true;
+  }
   // 生活组件详情弹层：它盖在生活页上，返回先收它（点 ✕ / 点遮罩同样效果）。
   if (!$('lifeDetailMask').hidden) { closeLifeDetail(); return true; }
   // 扫码浮层在最上面。返回键必须先把相机**关掉**再收浮层 —— 只藏浮层的话
@@ -21155,8 +21168,12 @@ const PLUGIN_INDEX_URLS = [
   PLUGIN_RAW + 'plugins/index.json',
   'https://github.com/' + UPDATE_OWNER + '/' + UPDATE_REPO + '/releases/latest/download/plugins.json'
 ];
-/* 上限 8 个：这是个手机桌面，不是应用商店。装太多生活页会滚不到底。 */
-const PLUGIN_MAX_N = 8;
+/* 2026-11-29：上限放开。插件早就不只管生活页了 —— 能注册整页、往底部导航
+ * 加一格、改外观，纯外观插件一张卡都不占。原来那句「装太多生活页会滚不到底」
+ * 因此不成立（用户 2026-11-28 指出：「这个插件不仅限于生活啊」）。
+ * 这里仍留一个很大的安全阀：清单万一被塞进几万条，不能把手机拖死。
+ * 真撞上会在市场顶部明说「还有 N 个没列出来」—— 不静默裁掉。 */
+const PLUGIN_MAX_N = 500;
 const PLG = { index: null, at: 0, err: '' };
 /* 跑起来之后登记在那儿的卡片定义（key 是 `plg:<id>`）。 */
 const PLG_W = {};
@@ -21203,6 +21220,22 @@ function pluginPaintEntry() {
   if (el) el.textContent = pluginEntryText();
 }
 
+/** 清单里的 `shots` → 可用的图片地址（最多 3 张）。
+ *  2026-11-29：用户「可不可以在插件市场看到样例图片」。
+ *  🔴 只收仓库内的相对路径，或 GitHub 自己的地址。外链图一律丢掉：
+ *     每打开一次市场就打到作者服务器一次，等于把「谁在看」送出去，
+ *     跟这个 App 「不外发数据」的口径冲突。 */
+function pluginShots(v) {
+  const a = Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : []);
+  // 先剔掉外链，再截 3 张 —— 外链不该白占一个名额。
+  return a.map((s) => String(s || '').trim()).filter(Boolean).map((s) => {
+    if (/^https?:\/\//i.test(s)) {
+      return /^https:\/\/(raw\.githubusercontent\.com|github\.com|objects\.githubusercontent\.com)\//i.test(s) ? s : '';
+    }
+    return PLUGIN_RAW + s.replace(/^\/+/, '');
+  }).filter(Boolean).slice(0, 3);
+}
+
 /** 清单里一条 → 规整成固定形状。字段不全的直接丢掉（宁可少一个，不装半个）。 */
 function pluginNorm(raw) {
   const p = raw || {};
@@ -21227,7 +21260,10 @@ function pluginNorm(raw) {
     by: String(p.by || '').slice(0, 32),
     at: String(p.at || '').slice(0, 20),
     // 头衔：作者 / 维护者 / 贡献者。U120 用户要求自己的插件标「作者」。
-    role: String(p.role || '').slice(0, 6)
+    role: String(p.role || '').slice(0, 6),
+    // 2026-11-29：样例截图。清单里写相对路径（plugins/<id>/shot-1.png），
+    // 这里拼成 raw 绝对地址，<img src> 直接用（CSP 的 img-src 放了 https）。
+    shots: pluginShots(p.shots)
   };
 }
 
@@ -21244,7 +21280,11 @@ async function pluginLoadIndex(force) {
     let j = null;
     try { j = JSON.parse(String(r.body || '')); } catch (e) { continue; }
     const list = (j && Array.isArray(j.plugins)) ? j.plugins : [];
-    PLG.index = { plugins: list.map(pluginNorm).filter(Boolean).slice(0, PLUGIN_MAX_N) };
+    /* 2026-11-29：先算「一共几条、被留下几条」，别像以前那样 slice 完就当没这回事。
+     * 市场顶部会照着 over 说一句「还有 N 个没列出来」—— 少东西可以，但得说。 */
+    const all = list.map(pluginNorm).filter(Boolean);
+    const over = Math.max(0, all.length - PLUGIN_MAX_N);
+    PLG.index = { plugins: all.slice(0, PLUGIN_MAX_N), over: over };
     PLG.at = Math.floor(Date.now() / 1000);
     return PLG.index;
   }
@@ -21979,10 +22019,7 @@ async function pluginInstall(p) {
   if (!p) return false;
   const has = pluginInstalled();
   const old = has[p.id];
-  if (!old && Object.keys(has).length >= PLUGIN_MAX_N) {
-    toast('最多装 ' + PLUGIN_MAX_N + ' 个插件', 2400);
-    return false;
-  }
+  // 2026-11-29：不再卡「最多装 8 个」。上限只剩清单展示那一道安全阀。
   const got = await pluginFetchCode(p);
   if (!got.ok) { toast('装不上：' + got.err, 2600); return false; }
   // 先试着跑一遍再落盘 —— 跑不起来的代码不留垃圾。
@@ -22007,7 +22044,7 @@ async function pluginInstall(p) {
     if (i >= 0) LIFE_WIDGETS.splice(i, 1);
   }
   pluginMountCards();
-  // 新装的默认就摆到生活页上（用户是点了「下载」才装的，不该再让他去组件库点一次）。
+  // 新装的默认就摆到生活页上（用户刚点了「下载」，不该再让他去组件库勾一次）。
   // 纯外观插件没有卡片，别往组件列表里塞一个空壳。
   const dNew = PLG_W[wid];
   const hasCard = !!(dNew && (dNew.custom || dNew.page || dNew.stats || dNew.state || dNew.action));
@@ -22081,16 +22118,107 @@ function pluginCardHtml(p, cur, up) {
   if (!cur) acts.push('<button type="button" class="wstore-btn" data-plg="' + esc(p.id) + '" data-act="in">下载</button>');
   if (cur) acts.push('<button type="button" class="wstore-btn del" data-plg="' + esc(p.id) + '" data-act="rm">删除</button>');
   const kb = p.size ? ' · ' + Math.max(1, Math.round(p.size / 1024)) + ' KB' : '';
-  return '<article class="plg-card">' +
+  return '<article class="plg-card" data-detail="' + esc(p.id) + '">' +
     '<div class="plg-hd"><b>' + esc(p.name) + '</b>' +
     '<span class="plg-tag">' + esc(p.tag || '插件') + '</span>' +
     (cur ? '<span class="plg-mark' + (up ? ' up' : '') + '">' + (up ? '可更新' : '已装') + '</span>' : '') +
     '</div>' +
     '<div class="plg-by">' + pluginByLine(p) + '</div>' +
     (p.desc ? '<p class="plg-desc">' + esc(p.desc) + '</p>' : '') +
+    (p.shots && p.shots.length
+      ? '<div class="plg-shot"><img src="' + esc(p.shots[0]) + '" alt="' +
+        esc(p.name) + ' 的截图" loading="lazy"></div>'
+      : '') +
     '<div class="plg-btm"><span class="plg-ver">v' + esc(p.ver) + kb + '</span>' +
     '<span class="plg-acts">' + acts.join('') + '</span></div>' +
     '</article>';
+}
+
+/** 截图挂了就把那一块收起来（清单里写了图、文件却没传的情形）。 */
+function pluginShotWire(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('.plg-shot img, .plg-shots img').forEach((im) => {
+    im.addEventListener('error', () => {
+      const wrap = im.closest ? im.closest('.plg-shot') : null;
+      if (wrap) wrap.style.display = 'none';
+      else im.style.display = 'none';
+    });
+  });
+}
+
+/** 插件详情（2026-11-29）：点卡片看完整信息，下载 / 更新 / 删除也收在这里。
+ *  用户：「再加一个点击插件市场的插件能看详细介绍」。
+ *  🔴 卡片上的按钮不能顺手把详情也弹出来 —— 委托里先认 [data-plg]（按钮），
+ *     没有再认 [data-detail]（整张卡）。顺序反了就会「点下载先弹出详情」。 */
+function openPluginDetail(id) {
+  const list = (PLG.index && PLG.index.plugins) || [];
+  const p = list.filter((x) => x.id === id)[0] || null;
+  const has = pluginInstalled();
+  const cur = has[id] || null;
+  if (!p && !cur) return;
+
+  const name = (p && p.name) || (cur && cur.name) || id;
+  const ver = (p && p.ver) || (cur && cur.ver) || '?';
+  const up = p ? pluginNewer(p, cur) : false;
+  const size = Number((p && p.size) || (cur && cur.size) || 0);
+  const kb = size ? Math.max(1, Math.round(size / 1024)) + ' KB' : '—';
+  let when = '';
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String((p && p.at) || ''));
+  if (m) when = m[1] + ' 年 ' + Number(m[2]) + ' 月 ' + Number(m[3]) + ' 日';
+  const state = !p ? '已下架' : (cur ? (up ? '可更新' : '已装') : '未安装');
+
+  $('sheetBody').innerHTML =
+    '<div class="sh-title">' + esc(name) +
+      (p && p.tag ? ' <span class="plg-tag">' + esc(p.tag) + '</span>' : '') +
+    '</div>' +
+    (p && p.desc
+      ? '<p class="plg-det-desc">' + esc(p.desc) + '</p>'
+      : '<p class="plg-det-desc">市场里已经没有这个插件了，只能从本机删掉。</p>') +
+    (p && p.shots && p.shots.length
+      ? '<div class="plg-shots">' + p.shots.map((u, i) =>
+          '<img src="' + esc(u) + '" alt="' + esc(name) + ' 的截图 ' + (i + 1) +
+          '" loading="lazy">').join('') + '</div>'
+      : '') +
+    '<div class="plg-det-kv">' +
+      '<div><span>作者</span><b>' + (p ? pluginByLine(p) : '本机安装') + '</b></div>' +
+      '<div><span>版本</span><b>v' + esc(ver) + '</b></div>' +
+      '<div><span>大小</span><b>' + kb + '</b></div>' +
+      '<div><span>更新</span><b>' + (when || '—') + '</b></div>' +
+      '<div><span>状态</span><b>' + state + '</b></div>' +
+      '<div><span>标识</span><b class="plg-det-id">' + esc(id) + '</b></div>' +
+    '</div>' +
+    '<div class="sheetbtns">' +
+      (p && !cur ? '<button class="btn primary" id="plgDetAct" data-act="in">下载</button>' : '') +
+      (p && cur && up ? '<button class="btn primary" id="plgDetAct" data-act="up">更新</button>' : '') +
+      (cur ? '<button class="btn" id="plgDetRm">删除</button>' : '') +
+      '<button class="btn" id="plgDetClose">关闭</button>' +
+    '</div>';
+  $('sheetMask').hidden = false;
+  pluginShotWire($('sheetBody'));
+
+  const act = $('plgDetAct');
+  if (act) {
+    act.addEventListener('click', async () => {
+      if (!p) return;
+      act.disabled = true;
+      act.textContent = act.dataset.act === 'up' ? '更新中…' : '下载中…';
+      const ok = await pluginInstall(p);
+      if (ok) toast('「' + p.name + '」' + (act.dataset.act === 'up' ? '更新好了' : '装好了'), 2200);
+      closeSheet();
+      pluginPaintList(false);
+    });
+  }
+  const rm = $('plgDetRm');
+  if (rm) {
+    rm.addEventListener('click', () => {
+      pluginRemove(id);
+      toast('已经删掉了', 2000);
+      closeSheet();
+      pluginPaintList(false);
+    });
+  }
+  const x = $('plgDetClose');
+  if (x) x.addEventListener('click', closeSheet);
 }
 
 /** 插件市场的列表。装的、能升的、没装的、下架的都在这一处管理。 */
@@ -22108,12 +22236,17 @@ async function pluginPaintList(force) {
   }
   const has = pluginInstalled();
   const rows = idx.plugins.map((p) => pluginCardHtml(p, has[p.id], pluginNewer(p, has[p.id])));
+  // 2026-11-29：清单超了就把话说在明面上，别再静默裁掉（用户被这个坑过一次）。
+  if (idx.over) {
+    rows.unshift('<div class="plg-more">清单里还有 ' + idx.over + ' 个没列出来（这一版最多显示 ' +
+      PLUGIN_MAX_N + ' 个）。</div>');
+  }
   // 🔴 装着但清单里已经没有的（下架、改了 id）：也必须列出来。
   //    不列的话用户根本删不掉它 —— 卡在生活页上，找不着任何入口。
   Object.keys(has).forEach((pid) => {
     if (idx.plugins.some((p) => p.id === pid)) return;
     const cur = has[pid] || {};
-    rows.push('<article class="plg-card">' +
+    rows.push('<article class="plg-card" data-detail="' + esc(pid) + '">' +
       '<div class="plg-hd"><b>' + esc(cur.name || pid) + '</b>' +
       '<span class="plg-mark off">已下架</span></div>' +
       '<p class="plg-desc">市场里已经没有这个插件了，删掉它不影响别处。</p>' +
@@ -22127,6 +22260,7 @@ async function pluginPaintList(force) {
     return;
   }
   box.innerHTML = rows.join('');
+  pluginShotWire(box);
 }
 
 /** 市场卡片的点击（下载 / 更新 / 删除）—— 委托在 #plgList 上。
@@ -22141,7 +22275,13 @@ function pluginWireList() {
   PLG_WIRED = true;
   box.addEventListener('click', async (ev) => {
     const b = ev.target && ev.target.closest ? ev.target.closest('[data-plg]') : null;
-    if (!b) return;
+    if (!b) {
+      // 没点到按钮 ⇒ 看是不是点了整张卡：弹详情（2026-11-29）。
+      // 先按钮后卡片这个顺序不能反，反了「点下载」会先弹一次详情。
+      const card = ev.target && ev.target.closest ? ev.target.closest('[data-detail]') : null;
+      if (card) openPluginDetail(card.dataset.detail);
+      return;
+    }
     const id = b.dataset.plg;
     const act = b.dataset.act;
     if (act === 'rm') {
@@ -22178,16 +22318,38 @@ function openPluginMarket() {
 /** 「我也做一个」（U119）：**直接去 GitHub 新建文件**，提交时 GitHub 自动开 PR。
  *  用户 2026-11-28 原话：「点我也做一个之后应该直接跳转到 GitHub 交插件的位置
  *  也就是 pr」—— 所以上一版那个「发群里 / 提 Issue」的中间弹层整块删掉了。
- *  模板先塞进剪贴板：到 GitHub 新建文件页粘上、改几个字就能提交。 */
-const PLUGIN_NEW_URL = PROJECT_HOME_GITHUB + '/new/main/plugins';
+ *  2026-11-29：以前只跳空白页（注释说「模板塞进剪贴板」，其实从没实现）。
+ *  现在把 plugins/_template.js 全文内嵌成 PLUGIN_TPL_TEXT，用 GitHub 的
+ *  `?filename=&value=` 直接预填，作者落地就能改。
+ *  🔴 模板改了要重跑 `python tools/embed_template.py`，否则这里是旧版。 */
+const PLUGIN_NEW_FILE = 'plugins/my-plugin/1.0.0.js';
+/* @@PLUGIN_TPL_BEGIN@@ */
+const PLUGIN_TPL_TEXT = "/* 酱菜通插件模板 —— 复制这个文件，改掉里面的字就是一个插件。\n *\n * 🔴 开头这三行注释是给市场卡片用的（改完记得一起改）：\n *    @name  卡片标题，最多 20 字\n *    @tag   右上角那个小标签，最多 10 字\n *    @desc  一句话简介，最多 90 字\n *    不写也能上架，只是名字会退回用目录名、标签写「插件」。\n *\n * 清单（plugins/index.json）**不用你写**：合并进 main 之后，仓库会自己算出字符数和\n * sha256 写进去，提交人是你的 GitHub 帐号。你只管交这一个 .js 文件。\n *\n * 想要截图出现在市场里：把图放进同一个目录，命名 `shot-1.png`（最多 3 张）。\n * 合并后脚本自动扫进清单，卡片露第一张，详情里能横着滑。外链图不显示。\n *\n * 插件能干的事（想用哪个用哪个，也可以一起用）：\n *\n *   ① 在生活页画一张卡      html / css        （写函数就每次重画都重新求值）\n *   ② 有自己的整页界面      page{ html, css, on, title, refresh }\n *   ③ 改 App 的外观         style             （全局 CSS，卸载自动还原）\n *   ④ 调宿主：路由、页面、底部导航、配置、原生   plugin.host\n *\n * 🔴 插件是放开的，不是只有 ①②③：`plugin.host` 里是整套宿主，随便调。\n *    插件代码本身就跑在宿主作用域里，switchTab('me')、store.get(...)、CFG 这些\n *    全局的东西直接写也能用（plugin.host 只是给你个整齐的入口）。\n *\n *    plugin.host.route.go('me')            切到某一页（'schedule' 'exams' 'campus' 'me' …）\n *    plugin.host.route.back()              从插件页返回\n *    plugin.host.route.cur()               现在是哪一页\n *    plugin.host.route.add({name,title,html,css,back})\n *                                          注册一整页：切过去就能看到，左上角自带返回\n *    plugin.host.route.remove(name)        撤掉这一页\n *    plugin.host.route.list()              App 现在有哪些页面\n *\n *    plugin.host.nav.add({tab,label,icon,before})\n *                                          底部加一格（tab 要和你注册的页面同名，点了才切过去）\n *    plugin.host.nav.remove(tab)           去掉一格\n *    plugin.host.nav.setLabel(tab,文字)     改某一格的字\n *    plugin.host.nav.setIcon(tab,svg)      换某一格的图标\n *    plugin.host.nav.list()                底部现在有哪几格\n *\n *    plugin.host.cfg.all()                 整份设置（对象，直接改）\n *    plugin.host.cfg.get(k) / set(k,v)     读 / 改一项\n *    plugin.host.cfg.save()                改完调这个才落盘\n *\n *    plugin.host.store.get / set / del     本机存储（可以存任意键）\n *    plugin.host.store.keys()              本机都存了些什么\n *\n *    plugin.host.native.*                  原生能力（下载、日历、蓝牙、通知……）\n *    plugin.host.android.*                 原生桥接本体\n *    plugin.host.win / doc / $ / $$        浏览器那一套\n *    plugin.host.toast(文字)               弹一句\n *\n *    还有原来那几个顺手的小接口：\n *    plugin.data(键, 值)   存 / 读自己的数据（只写一个参数就是读）\n *    plugin.week()         现在是第几周\n *    plugin.total()        这学期一共几周\n *    plugin.today()        今天 { m, d, w, text }\n *    plugin.back()         从自己那一页返回生活页\n *\n * 🔴 两条底线（写插件的人要心里有数）：\n *    1. 不能删、不能覆盖 App 本体的源码和安装包。这两样在手机上是只读的，\n *       你也没有任何写文件/删文件的入口 —— 想干也干不了，别在这上面花时间。\n *    2. 卸载插件时，它带来的所有改动都会被清干净：你经 host 写的每个存储键\n *       App 都记着安装前的原值，卸载时逐个还回去；页面、导航、塞进界面的东西\n *       都靠卸载后重载一次清掉。所以放心改，用户删掉就回原样。\n *\n * 交互怎么写：HTML 里给元素写 data-act=\"名字\"，再在 on 里放同名函数。\n * 点完 App 会自动重画一次 —— 在 on 里改完 plugin.data，界面自己就更新了。\n *\n * 样式怎么写：\n *   · 卡片和 page 的 css 会自动加前缀，写 body{…} 只影响你自己；\n *     @media 里照样生效。想贴边就写 .plgv{padding:0} / .plgpg{padding:0}。\n *   · 想跟 App 配色一致就用这些变量（浅色深色自动切）：\n *       var(--text) 正文   var(--sub) 次要字   var(--line) 分隔线\n *       var(--card) 卡面   var(--accent) 主色  var(--accent-soft) 主色淡底\n *   · 也能直接用 App 现成的类：class=\"btn primary block\"、class=\"card\"、class=\"row\"。\n *   · style（外观插件）**不做**作用域 —— 要换肤就得改整页，写好自己先看一眼。\n *\n * 写好后在 App 里点「插件市场 → 我也做一个」，会打开 GitHub 新建文件页：\n * （新建页是空白的，记得先把这个模板复制过去）贴进去、路径写成\n * plugins/<id>/<版本>.js，提交就是一个 PR。\n * 维护者看过代码、合并进 main 就上架了；index.json 那一行由脚本自动补，不用你写。\n */\nplugin({\n  name: '空教室',\n  tag: '自习',\n\n  /* ① 生活页那张卡：只画个摘要，点进去看全部。 */\n  html: () => '' +\n    '<div class=\"ec-top\">' +\n      '<b>' + (Number(plugin.data('n')) || 0) + '</b><span>间空着</span>' +\n    '</div>' +\n    '<p class=\"ec-tip\">点开看是哪几间</p>',\n  css: [\n    '.ec-top{display:flex;align-items:baseline;gap:6px;padding:2px 0 6px}',\n    '.ec-top b{font-size:34px;font-weight:700;color:var(--text);line-height:1}',\n    '.ec-top span{font-size:13px;color:var(--sub)}',\n    '.ec-tip{margin:0;font-size:12px;color:var(--sub)}'\n  ].join('\\n'),\n\n  /* ② 点卡片进来的一整页。想怎么排就怎么排。 */\n  page: {\n    title: '空教室',\n    html: () => {\n      const list = plugin.data('list') || ['A101', 'B203', 'C305'];\n      return '' +\n        '<p class=\"ep-h\">今天空着的（示例数据）</p>' +\n        '<div class=\"ep-list\">' +\n          list.map((r, i) =>\n            '<button class=\"ep-row\" data-act=\"pick\" data-i=\"' + i + '\">' +\n              '<b>' + r + '</b><span>点一下记住它 ›</span>' +\n            '</button>').join('') +\n        '</div>' +\n        '<button class=\"btn primary block\" data-act=\"back\">回生活页</button>';\n    },\n    css: [\n      '.ep-h{margin:2px 0 10px;font-size:13px;color:var(--sub)}',\n      '.ep-list{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}',\n      '.ep-row{display:flex;justify-content:space-between;align-items:center;',\n      '  padding:16px;border:0;border-radius:16px;background:var(--card);',\n      '  box-shadow:var(--shadow-card);font-size:16px;color:var(--text)}',\n      '.ep-row:active{opacity:.7}',\n      '.ep-row span{font-size:12px;color:var(--sub)}'\n    ].join('\\n'),\n    on: {\n      pick(el) {\n        plugin.data('picked', el.querySelector('b').textContent);\n        plugin.toast('记住了：' + plugin.data('picked'));\n      },\n      back() { plugin.back(); }\n    }\n  }\n\n  /* ③ 只改外观的插件长这样（想试就取消注释、删掉上面那些）：\n   *\n   * style: [\n   *   ':root{--accent:#123456;--accent-soft:#e8eefb}',\n   *   '.lifew{border-radius:22px}'\n   * ].join('\\n')\n   */\n});\n\n/* ④ 要自己的整页、要底部多一格 —— 放在 plugin({...}) 外面写（取消注释就能跑）：\n *\n * // 注册一整页：切过去就能看到，左上角自带返回，返回去哪由 back 定\n * plugin.host.route.add({\n *   name: 'ecroom',\n *   title: '空教室',\n *   html: '<p class=\"ec-h\">今天 A101、B203 空着</p>',\n *   css: '.ec-h{font-size:15px;color:var(--text)}',\n *   back: 'campus'\n * });\n *\n * // 底部加一格，点了切到那一页（tab 必须和上面注册的 name 一样）\n * plugin.host.nav.add({ tab: 'ecroom', label: '空教室', before: 'me' });\n *\n * // 改一项设置，记得 save 才落盘\n * plugin.host.cfg.set('ecOn', true);\n * plugin.host.cfg.save();\n *\n * // 插件卸载时这些都会被清掉（存储键还原、页面和导航随重载消失），不用自己收尾。\n */\n";
+/* @@PLUGIN_TPL_END@@ */
+
+function pluginNewUrl() {
+  const base = PROJECT_HOME_GITHUB + '/new/main/plugins';
+  try {
+    const v = encodeURIComponent(PLUGIN_TPL_TEXT || '');
+    // 浏览器对 URL 长度有上限；万一以后模板涨得很大，宁可不带内容也别打不开。
+    if (v && v.length < 60000) {
+      return base + '?filename=' + encodeURIComponent(PLUGIN_NEW_FILE) + '&value=' + v;
+    }
+  } catch (e) { /* 落到不带模板的地址 */ }
+  return base;
+}
 
 function openPluginSubmit() {
+  const url = pluginNewUrl();
   let ok = false;
   if (NATIVE && window.NativeApi && typeof window.NativeApi.openUrl === 'function') {
-    try { ok = !!window.NativeApi.openUrl(PLUGIN_NEW_URL); } catch (e) { ok = false; }
+    try { ok = !!window.NativeApi.openUrl(url); } catch (e) { ok = false; }
   }
-  if (ok) return;                       // 已经到 GitHub 新建文件页了
-  if (wtCopy(PLUGIN_NEW_URL)) toast('打不开浏览器，地址已复制', 3200);
+  if (ok) {                             // 已经到 GitHub 新建文件页了
+    toast('模板已经填好，改完提交就是 PR', 2600);
+    return;
+  }
+  if (wtCopy(url)) toast('打不开浏览器，地址已复制', 3200);
   else toast('打不开浏览器，过会儿再试', 2600);
 }
 
@@ -22205,47 +22367,36 @@ function pluginBoot() {
   }
 }
 
-/** 「+ 组件」：组件库（U117）。入口还是原来那颗按钮，点开的面板换成下载 / 删除。
- *  🔴 用户 2026-11-28：「以后做的小组件默认不下载，这四个默认下载，然后可以删除」，
- *     并且明确**入口不要动** —— 所以按钮位置、样子一个字没改，只换面板内容。
- *     以前那排勾选框看不出「删掉还能装回来」，也分不清哪些是出厂就带的。 */
+/** 「+ 组件」：勾选要显示哪几张卡（2026-11-29 还原）。
+ *  🔴 用户 2026-11-28 U117 要过「下载 / 删除」，明天（11-29）又明确
+ *     「下载删除改回原来打勾显示隐藏的」—— 所以面板回到 picklist + 勾。
+ *     数据层 `CFG.lifeWidgets` 一直是「显示哪几张」，两种面板语义相同，
+ *     老配置不用迁移（见 lifeOn() 上面的注释，20998 行）。
+ *  🔴 插件（`plg:` 开头）仍不列在这儿：它们的下载 / 更新 / 删除全在「插件市场」，
+ *     两处各有一个「删除」会让人分不清哪个是真卸载。
+ *  🔴 入口按钮位置 / 样子不动（U117 也交代过）。 */
 function openLifeWidgetsSheet() {
   const on = lifeOn();
+  const list = LIFE_WIDGETS.filter((w) => String(w.id).indexOf('plg:') !== 0);
   $('sheetBody').innerHTML =
     '<div class="sh-title">组件</div>' +
-    '<div class="sh-sub">点「下载」加到生活页；删除只是从这一页拿掉，记录不会丢。</div>' +
-    // 🔴 插件（`plg:` 开头）不列在这里：它们的下载 / 更新 / 删除全在「插件市场」，
-    //    两处各有一个「删除」会让人分不清哪个是真卸载。
-    '<div class="wstore">' + LIFE_WIDGETS.filter((w) => String(w.id).indexOf('plg:') !== 0).map((w) => {
-      const has = on.indexOf(w.id) >= 0;
-      return '<div class="wstore-row">' +
-        '<span class="wstore-tx"><b>' + esc(w.name) + '</b>' +
-        '<i>' + esc(w.desc || w.tag || '') + '</i></span>' +
-        '<button type="button" class="wstore-btn' + (has ? ' del' : '') +
-        '" data-life="' + w.id + '">' + (has ? '删除' : '下载') + '</button>' +
-        '</div>';
-    }).join('') + '</div>' +
+    '<div class="sh-sub">勾掉不用的，生活页就只留下你需要的卡片。</div>' +
+    '<div class="picklist">' + list.map((w) =>
+      '<button type="button" class="pickopt' + (on.indexOf(w.id) >= 0 ? ' on' : '') +
+      '" data-life="' + w.id + '"><span class="t">' + esc(w.name) + '</span>' +
+      '<svg class="ck" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>'
+    ).join('') + '</div>' +
     '<div class="sheetbtns"><button class="btn primary" id="lifeDone">完成</button></div>';
   $('sheetMask').hidden = false;
-  $('sheetBody').querySelectorAll('.wstore-btn').forEach((b) => {
+  $('sheetBody').querySelectorAll('[data-life]').forEach((b) => {
     b.addEventListener('click', () => {
       const id = b.dataset.life;
-      const w = LIFE_WIDGETS.find((x) => x.id === id);
       const cur = lifeOn();
       const i = cur.indexOf(id);
-      const nm = w ? w.name : '组件';
-      if (i >= 0) {
-        cur.splice(i, 1);
-        toast('「' + nm + '」从生活页删掉了，记录还在，随时能下载回来', 2600);
-      } else {
-        cur.push(id);
-        toast('「' + nm + '」下载好了，已经加到生活页', 1800);
-      }
+      if (i >= 0) cur.splice(i, 1); else cur.push(id);
       CFG.lifeWidgets = cur;
       store.set(KEY.settings, CFG);
-      // 按钮就地翻面，不整块重画 —— 重画会让手指下面的按钮跳走。
-      b.classList.toggle('del', i < 0);
-      b.textContent = i < 0 ? '删除' : '下载';
+      b.classList.toggle('on', i < 0);
       renderLifeWidgets();
     });
   });
@@ -23605,7 +23756,20 @@ if (window.AI && typeof AI.registerTools === 'function') {
    * 撤销必须是真的退回去：每次改课表前，先把「本机调整 / 自己加的课 / 隐藏」
    * 三样东西整份存一份快照，撤销就是把快照放回去。
    * 🔴 只存本机这三样，教务数据一个字都不在里头，撤销不会碰到学校那边的课。 */
-  const AI_HIST = [];                       // 最近几次改动之前的样子（最多 12 份）
+  /* 2026-11-29：快照栈**落盘**（`zt.aihist`）。以前是纯内存数组，后台 WebView
+   * 被回收或 App 重启就整栈清空，用户说「撤销上一步」只得到一句「这次打开后
+   * 我还没改过课表」—— 明明刚把三门课挪走。用户看到的就是「这个不能撤销」。
+   * 现在最多留 12 份，跟设置一样活过重启。 */
+  const AI_HIST_KEY = 'zt.aihist';
+  const AI_HIST = (function () {
+    try {
+      const a = store.get(AI_HIST_KEY, []);
+      return Array.isArray(a) ? a.slice(-12) : [];
+    } catch (e) { return []; }
+  })();
+  function aiHistSave() {
+    try { store.set(AI_HIST_KEY, AI_HIST); } catch (e) { /* 存不下就只活这一次 */ }
+  }
   const aiClone = (v) => {
     try { return v == null ? v : JSON.parse(JSON.stringify(v)); } catch (e) { return v; }
   };
@@ -23614,6 +23778,7 @@ if (window.AI && typeof AI.registerTools === 'function') {
     AI_HIST.push({ what: what || '改了课表',
       edits: s.edits || {}, my: s.my || [], hidden: s.hidden || [] });
     if (AI_HIST.length > 12) AI_HIST.shift();
+    aiHistSave();
   }
   function aiSnapRestore(s) {
     CFG.courseEdits = aiClone(s.edits || {});
@@ -23625,6 +23790,39 @@ if (window.AI && typeof AI.registerTools === 'function') {
   /** 这一周这一节上现在是不是这门课（撤销后复核用，别嘴上说退了）。 */
   const aiHasCell = (wk, day, p, key) =>
     !!((occupancy(wk)[day + ':' + p] || []).some((c) => courseKey(c) === key));
+
+  /** 真撤销（U116 起）：退一步或全退，返回 `{ ok, text }`。
+   *  2026-11-29：从 undo 工具里抽出来，对话页右上角那颗「撤销」按钮共用同一份，
+   *  不用再靠用户打一句「撤销上一步」。 */
+  function aiUndo(all) {
+    if (!AI_HIST.length) {
+      return { ok: false, text: '这台手机上还没有可撤的改动。' +
+        '我改过课表之后，右上角「撤销」就能退回上一步；' +
+        '要是你自己手动改乱了，直接说「把某门课改回周几」，我按那句改。' };
+    }
+    const n = all ? AI_HIST.length : 1;
+    const snap = AI_HIST[AI_HIST.length - n];
+    aiSnapRestore(snap);
+    AI_HIST.length = AI_HIST.length - n;
+    aiHistSave();
+    // 退回去了得让他看见：跳到这一轮动过的那一周。
+    try {
+      const es = snap.edits || {};
+      let wk = 0;
+      Object.keys(es).forEach((k) => {
+        const e = es[k] || {};
+        [].concat(e.weeks || []).concat(e.skipWeeks || []).forEach((w) => {
+          if (Number(w) > 0 && (!wk || Number(w) < wk)) wk = Number(w);
+        });
+        (e.skipCells || []).forEach((x) => {
+          if (x && Number(x.w) > 0 && (!wk || Number(x.w) < wk)) wk = Number(x.w);
+        });
+      });
+      if (wk) gotoWeek(wk);
+    } catch (e1) {}
+    return { ok: true, text: all ? '都撤了，课表回到我做这些之前的样子。'
+      : '撤回一步，课表回到刚才没改之前的样子。' };
+  }
 
   const AI_TOOLS = {
     get_schedule: (args) => {
@@ -24009,7 +24207,12 @@ if (window.AI && typeof AI.registerTools === 'function') {
           const w = a.length ? a[0] : 0;
           return (w > 0 && wks.indexOf(w) >= 0) ? w : dft;
         };
-        const src = pick(args.from_week, shownWeek());
+        /* 🔴 U115：模型经常不填 from_week，而「界面停在哪一周」也不等于他说的
+         * 那一周（他翻到 13 周，嘴里说「12 周周五那节挪走」）。update_course
+         * 早就改成先认原话了，move_day 漏了这一处 —— 12 周那节没被跳过，
+         * 用户看到的就是「说改了其实没动」。 */
+        const guessedSrc = String(args.from_week || '').trim() ? 0 : aiSrcWeek(args.said);
+        const src = pick(args.from_week, guessedSrc || shownWeek());
         const dst = pick(args.weeks, src);
         if (src === dst && dTo === dFrom) return { text: '还是原来那一天，课表没动。' };
         // 这一周这一天都有哪些课（同一门课占好几节，只算一次）
@@ -24243,35 +24446,14 @@ if (window.AI && typeof AI.registerTools === 'function') {
     }),
 
     // 🔴 U116：真撤销。all=true 退回「他提这件事之前」，否则只退一步。
+    // 2026-11-29：逻辑抽到 aiUndo()，对话页右上角「撤销」走同一条路。
     undo: (args) => {
       try {
         args = args || {};
-        if (!AI_HIST.length) return { text: '这次打开后我还没改过课表，没有可撤的。' +
-          '要是上次改乱了，直接说「把 X 改回周几」，我按那句改回去。' };
         const said = String(args.said || '');
         const all = args.all === true || String(args.all) === 'true'
           || /(都|全部|所有|统统)/.test(said);
-        const n = all ? AI_HIST.length : 1;
-        const snap = AI_HIST[AI_HIST.length - n];
-        aiSnapRestore(snap);
-        AI_HIST.length = AI_HIST.length - n;
-        // 退回去了得让他看见：跳到这一轮动过的那一周。
-        try {
-          const es = snap.edits || {};
-          let wk = 0;
-          Object.keys(es).forEach((k) => {
-            const e = es[k] || {};
-            [].concat(e.weeks || []).concat(e.skipWeeks || []).forEach((w) => {
-              if (Number(w) > 0 && (!wk || Number(w) < wk)) wk = Number(w);
-            });
-            (e.skipCells || []).forEach((x) => {
-              if (x && Number(x.w) > 0 && (!wk || Number(x.w) < wk)) wk = Number(x.w);
-            });
-          });
-          if (wk) gotoWeek(wk);
-        } catch (e1) {}
-        return { text: all ? '都撤了，课表回到我做这些之前的样子。'
-          : '撤回一步，课表回到刚才没改之前的样子。' };
+        return { text: aiUndo(all).text };
       } catch (e) { return { text: '没撤上，再说一次试试。' }; }
     }
   };
@@ -24295,6 +24477,8 @@ if (window.AI && typeof AI.registerTools === 'function') {
   });
 
   AI.registerTools(AI_TOOLS);
+  // 对话页右上角「撤销」按的就是它（ai.js 里调 window.aiUndo）。
+  window.aiUndo = aiUndo;
 
   // U106：把「今天是第几周、课表里有哪些课」交给对话层。
   // 只给课程名 / 老师 / 教室这三样；账号、一卡通号、登录凭据一律不给。

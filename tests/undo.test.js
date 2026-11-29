@@ -21,6 +21,19 @@ const dom = new JSDOM(html, { url: 'http://localhost/', pretendToBeVisual: true,
 const w = dom.window;
 w.matchMedia = w.matchMedia || (() => ({ matches: false, media: '', addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }));
 w.scrollTo = () => {};
+/* 与 move-one 一致：基准日固定 2026-11-28（第 12 周周六），否则「明天」算出的
+ * 周次会随真实日期漂移，撤销用例跟着莫名红。 */
+const FIXED_NOW = new Date('2026-11-28T10:00:00+08:00').getTime();
+const RealDate = w.Date;
+function FakeDate(...a) {
+  if (!(this instanceof FakeDate)) return new RealDate(FIXED_NOW).toString();
+  return a.length ? new RealDate(...a) : new RealDate(FIXED_NOW);
+}
+FakeDate.now = () => FIXED_NOW;
+FakeDate.parse = RealDate.parse;
+FakeDate.UTC = RealDate.UTC;
+FakeDate.prototype = RealDate.prototype;
+w.Date = FakeDate;
 w.Android = new Proxy({ req: () => {}, req2: () => {} }, {
   get(t, k) { if (typeof k === 'symbol') return undefined; if (k in t) return t[k]; return () => ''; }
 });
@@ -85,8 +98,15 @@ const namesAt = (occ, day, p) => (occ[day + ':' + p] || []).map((c) => c.name);
   ok(namesAt(A.occupancy(13), 5, 0).indexOf('Linux操作系统') >= 0, '调完 13 周周六有了');
   ok(namesAt(A.occupancy(12), 4, 0).indexOf('Linux操作系统') < 0, '调完 12 周周五没了');
 
+  /* 2026-11-29：撤销栈要落盘。以前是纯内存，后台被回收 / App 重启就空了，
+   * 用户说「撤销上一步」只得到「这次打开后我还没改过课表」。 */
+  const hist0 = JSON.parse(w.localStorage.getItem('zt.aihist') || '[]');
+  ok(hist0.length === 1, '改完课表后撤销栈写进了本机：' + hist0.length);
+
   const u1 = T.undo({ said: '把你做的所有操作都撤销', all: true });
   ok(/都撤了/.test(String(u1 && u1.text || '')), '撤销回的是「都撤了」而不是「改好了」：' + String(u1 && u1.text || ''));
+  const hist1 = JSON.parse(w.localStorage.getItem('zt.aihist') || '[]');
+  ok(hist1.length === 0, '撤销后本机那份栈也退了，重启不会「又变回去」');
   const u12 = A.occupancy(12), u13 = A.occupancy(13);
   ok(namesAt(u12, 4, 0).indexOf('Linux操作系统') >= 0, '撤销后 12 周周五那节回来了');
   ok(namesAt(u13, 5, 0).indexOf('Linux操作系统') < 0, '撤销后 13 周周六那节没了');

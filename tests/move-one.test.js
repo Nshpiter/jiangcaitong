@@ -19,6 +19,20 @@ const dom = new JSDOM(html, { url: 'http://localhost/', pretendToBeVisual: true,
 const w = dom.window;
 w.matchMedia = w.matchMedia || (() => ({ matches: false, media: '', addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }));
 w.scrollTo = () => {};
+/* 测试基准写死 2026-11-28（第 12 周周六）。
+ * 🔴 不固定的话，真实日期一过，「明天」推算出来的周次就变了，用例会莫名红
+ *    （2026-11-29 就撞上：周日跑，明天变成第 13 周）。 */
+const FIXED_NOW = new Date('2026-11-28T10:00:00+08:00').getTime();
+const RealDate = w.Date;
+function FakeDate(...a) {
+  if (!(this instanceof FakeDate)) return new RealDate(FIXED_NOW).toString();
+  return a.length ? new RealDate(...a) : new RealDate(FIXED_NOW);
+}
+FakeDate.now = () => FIXED_NOW;
+FakeDate.parse = RealDate.parse;
+FakeDate.UTC = RealDate.UTC;
+FakeDate.prototype = RealDate.prototype;
+w.Date = FakeDate;
 w.Android = new Proxy({ req: () => {}, req2: () => {} }, {
   get(t, k) { if (typeof k === 'symbol') return undefined; if (k in t) return t[k]; return () => ''; }
 });

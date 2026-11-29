@@ -796,6 +796,22 @@
     history = []; saveHistory(); render();
   }
 
+  /** 「撤销上一步」（2026-11-29）：不用打字，点一下就退。
+   *  快照栈和还原逻辑都在 app.js（window.aiUndo，已落盘）；
+   *  这里只负责按一下，并把结果当成它的一句话放回对话里。 */
+  function doUndo() {
+    var fn = window.aiUndo;
+    var r = null;
+    if (typeof fn === 'function') {
+      try { r = fn(false); } catch (e) { r = null; }
+    }
+    history.push({
+      role: 'assistant',
+      content: (r && r.text) ? String(r.text) : '撤销还没准备好，等课表加载完再点一次。'
+    });
+    saveHistory(); render();
+  }
+
   function ensureDom() {
     if (document.getElementById('aiChatRoot')) return;
     var box = document.createElement('div');
@@ -808,6 +824,8 @@
         '<div class="ai-head">' +
           '<button type="button" class="ai-x" id="aiX" aria-label="关闭">✕</button>' +
           '<div class="ai-title">学习助手</div>' +
+          // 2026-11-29：撤销做成看得见的按钮（快照栈已落盘，跨重启也能撤）。
+          '<button type="button" class="ai-undo" id="aiUndo" aria-label="撤销上一步">撤销</button>' +
           // 🔴 2026-11-28：这里原来叫 class="ai-set"，跟下面的设置面板同名 ——
           // 面板那条 .ai-set{position:absolute;inset:0;z-index:3} 把按钮也撑成一张
           // 盖住全屏的透明层，于是「设置」显示在弹层正中、点输入框就误触到它。
@@ -872,6 +890,7 @@
     document.getElementById('aiX').addEventListener('click', close);
     document.getElementById('aiMask').addEventListener('click', close);
     document.getElementById('aiSetBtn').addEventListener('click', openSettings);
+    document.getElementById('aiUndo').addEventListener('click', doUndo);
     document.getElementById('aiSetBack').addEventListener('click', closeSettings);
     document.getElementById('aiSetMask').addEventListener('click', closeSettings);
     document.getElementById('aiSetClear').addEventListener('click', clearSettings);
@@ -1085,6 +1104,7 @@
   window.AI = {
     open: open,
     close: close,
+    closeSettings: closeSettings,
     clear: clear,
     chat: chat,
     registerTools: registerTools,

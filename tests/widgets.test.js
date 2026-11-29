@@ -1,11 +1,8 @@
-/* U117 回归（真实行为）：生活页组件库 —— 下载 / 删除。
+/* 组件面板回归（真实行为）：2026-11-29 改回**打勾显示 / 隐藏**。
  *
- * 用户 2026-11-28：「我想加一个下载和删除的功能，入口在这张图右上角……
- *   我以后做的小组件默认不下载，然后下载这四个默认下载，然后可以删除，
- *   我以后做的下载之后就也是以这种小组件出现在这个界面。」
- *
- * 验的是**真的点了按钮之后的状态**：默认装四个、删掉就下架、再点下载又回来、
- * 以后新加的组件（pre:false）默认不出现。
+ * 历史：2026-11-28 U117 一度改成「下载 / 删除」，2026-11-29 用户看到界面后
+ * 明确「下载删除改回原来打勾显示隐藏的」。数据层一直存「显示哪几张」，
+ * 所以这里验的是勾选状态与生活页卡片的联动，以及取消勾选不碰记录。
  */
 const fs = require('fs');
 const path = require('path');
@@ -55,43 +52,43 @@ const $ = (id) => w.document.getElementById(id);
     desc: '以后新做的组件长这样', state: () => '● 未启用', manage: () => {} });
   ok(A.lifeOn().indexOf('fake') < 0, '以后新做的组件（默认不下载）不会自己冒出来');
 
-  // 打开面板：入口还是那颗「+ 组件」，面板里每行一颗按钮。
+  // 打开面板：勾选式（2026-11-29 改回打勾）。
   A.openSheet();
-  const rows = $('sheetBody').querySelectorAll('.wstore-row');
-  ok(rows.length === A.LIFE_WIDGETS.length, '面板列出全部组件（含未下载的）：' + rows.length);
-  const btnOf = (id) => $('sheetBody').querySelector('.wstore-btn[data-life="' + id + '"]');
-  ok(btnOf('jf').textContent === '删除', '已装的组件右边是「删除」');
-  ok(btnOf('fake').textContent === '下载', '没装的组件右边是「下载」');
-  ok(btnOf('fake').className.indexOf('del') < 0, '「下载」是主色实心按钮');
+  const rows = $('sheetBody').querySelectorAll('.pickopt');
+  ok(rows.length === A.LIFE_WIDGETS.length, '面板列出全部组件：' + rows.length);
+  const optOf = (id) => $('sheetBody').querySelector('.pickopt[data-life="' + id + '"]');
+  ok(optOf('jf').className.indexOf('on') >= 0, '已装的组件是打勾状态');
+  ok(optOf('fake').className.indexOf('on') < 0, '没装的组件没打勾');
+  ok(!$('sheetBody').querySelector('.wstore-row'), '面板里不再有「下载 / 删除」那种行');
 
-  // 下载一个没装的。
-  btnOf('fake').click();
-  ok(A.lifeOn().indexOf('fake') >= 0, '点「下载」之后这个组件在生活页上了');
-  ok(btnOf('fake').textContent === '删除', '下载完按钮就地变成「删除」');
+  // 勾上一个没装的。
+  optOf('fake').click();
+  ok(A.lifeOn().indexOf('fake') >= 0, '勾上之后这个组件在生活页上了');
+  ok(optOf('fake').className.indexOf('on') >= 0, '勾选框亮了');
 
-  // 删掉智慧江财：卡片应当从生活页消失，记录不动。
+  // 取消勾选智慧江财：卡片应当从生活页消失，记录不动。
   A.CFG.jfAcc = '2202500000';                 // 假装填过一卡通号（记录要留着）
-  btnOf('jf').click();
-  ok(A.lifeOn().indexOf('jf') < 0, '点「删除」之后从生活页拿掉了');
+  optOf('jf').click();
+  ok(A.lifeOn().indexOf('jf') < 0, '取消勾选之后从生活页拿掉了');
   ok($('lifeJfWidget').hidden === true, '那张卡真的藏起来了');
-  ok(A.CFG.jfAcc === '2202500000', '删除不碰记录（一卡通号还在）');
-  ok(btnOf('jf').textContent === '下载', '删掉后按钮变回「下载」');
+  ok(A.CFG.jfAcc === '2202500000', '取消勾选不碰记录（一卡通号还在）');
+  ok(optOf('jf').className.indexOf('on') < 0, '勾没了');
 
-  // 再下载回来。
-  btnOf('jf').click();
-  ok(A.lifeOn().indexOf('jf') >= 0 && $('lifeJfWidget').hidden === false, '再点下载，卡又回到生活页');
+  // 再勾回来。
+  optOf('jf').click();
+  ok(A.lifeOn().indexOf('jf') >= 0 && $('lifeJfWidget').hidden === false, '再勾上，卡又回到生活页');
 
-  // 全部删掉：空状态卡出来。
+  // 全部勾掉：空状态卡出来。
   ['hui', 'zl', 'jump', 'jf', 'fake'].forEach((id) => {
-    const b = btnOf(id);
-    if (b && b.textContent === '删除') b.click();
+    const b = optOf(id);
+    if (b && b.className.indexOf('on') >= 0) b.click();
   });
-  ok(A.lifeOn().length === 0, '全删光 = 一个组件都没有');
+  ok(A.lifeOn().length === 0, '全勾掉 = 一个组件都没有');
   ok($('lifeEmpty').hidden === false, '空状态卡出来了（不是一片空白）');
 
-  // 重启一次（重新读配置）：下载状态要留着。
+  // 重启一次（重新读配置）：勾选状态要留着。
   const saved = JSON.parse(w.localStorage.getItem('zt.settings') || '{}');
-  ok(Array.isArray(saved.lifeWidgets) && saved.lifeWidgets.length === 0, '删除状态存进了本机，重启不会自己长回来');
+  ok(Array.isArray(saved.lifeWidgets) && saved.lifeWidgets.length === 0, '勾选状态存进了本机，重启不会自己长回来');
 
   console.log('\n汇总：通过 ' + pass + '，失败 ' + fail);
   process.exit(fail ? 1 : 0);

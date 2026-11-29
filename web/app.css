@@ -2508,8 +2508,41 @@ body::after {
 .plg-acts { display: flex; gap: 8px; flex: 0 0 auto; align-items: center; }
 .wstore-btn[disabled] { opacity: .55; }
 .plg-wait { padding: 40px 4px; text-align: center; font-size: 13px; color: var(--sub); }
+/* 2026-11-29：插件详情（点市场卡片打开）+ 超出上限时的说明条。 */
+.plg-det-desc { margin: 10px 0 14px; font-size: 14px; line-height: 1.65; color: var(--text); }
+.plg-det-kv { margin: 0 0 16px; border-top: 1px solid var(--line); }
+.plg-det-kv > div {
+  display: flex; align-items: baseline; gap: 12px;
+  padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13px;
+}
+.plg-det-kv > div > span { flex: 0 0 44px; color: var(--sub); }
+.plg-det-kv > div > b { flex: 1 1 auto; min-width: 0; font-weight: 400; word-break: break-all; }
+.plg-det-kv .plg-det-id { font-size: 12px; color: var(--sub); }
+.plg-more {
+  margin: 0 0 10px; padding: 10px 12px; border-radius: 8px;
+  background: var(--line); font-size: 12px; line-height: 1.55; color: var(--sub);
+}
+/* 2026-11-29：样例截图。卡片上只露第一张，详情里横着滑看全部。 */
+.plg-shot { margin: 8px 0 2px; border-radius: 10px; overflow: hidden; background: var(--line); }
+.plg-shot img { display: block; width: 100%; max-height: 190px; object-fit: cover; }
+.plg-shots {
+  display: flex; gap: 8px; overflow-x: auto;
+  margin: 12px -2px 16px; padding: 0 2px 2px;
+  -webkit-overflow-scrolling: touch;
+}
+.plg-shots img {
+  flex: 0 0 auto; width: 78%; max-height: 320px;
+  object-fit: contain; border-radius: 10px; background: var(--line);
+}
 /* 「我也做一个」（U119）：整行主色按钮，放在列表最下面。 */
 .plg-add { margin: 18px 0 6px; }
+/* 2026-11-29：模板预填说明（整行按钮下面一句话）。 */
+.plg-tpl-tip {
+  margin: 0 2px 26px; font-size: 11px; line-height: 1.6; color: var(--sub);
+}
+.plg-tpl-tip code {
+  padding: 1px 4px; border-radius: 4px; background: var(--line); font-size: 11px;
+}
 
 /* 隐藏课程 */
 .sh-hide {
@@ -6492,12 +6525,14 @@ body.life-sorting .lifew.swapping {
   padding: 12px 14px; border-bottom: 1px solid var(--line);
 }
 .ai-title { flex: 1; text-align: center; font-size: 16px; font-weight: 600; color: var(--text); }
-.ai-x, .ai-setbtn, .ai-set-head-sp {
+.ai-x, .ai-setbtn, .ai-undo, .ai-set-head-sp {
   flex: 0 0 auto; min-width: 40px; min-height: 32px;
   border: 0; background: none; font: inherit; font-size: 13px; color: var(--sub);
 }
 .ai-x { font-size: 18px; }
 .ai-setbtn { text-align: right; }
+/* 2026-11-29：撤销做成看得见的按钮。用户遇到「撤不掉」，真因是快照栈只在内存。 */
+.ai-undo { color: var(--accent); }
 /* 2026-11-28：设置页独立后，头部按钮不再共用 .ai-set —— 那个类名此前
    带着 position:absolute;inset:0;z-index:3，把按钮撑成全屏透明层，导致
    「设置」显示在弹层正中、点输入框误触。现在 .ai-set 已彻底移除。 */

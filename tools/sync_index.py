@@ -116,6 +116,27 @@ def scan():
     return out
 
 
+SHOT_EXT = ('.png', '.jpg', '.jpeg', '.webp')
+
+
+def shots_of(pid):
+    """插件目录里的样例截图：按文件名排序，最多 3 张。
+
+    2026-11-29：市场要显示「样例图片」。作者把图放在插件同一个目录里
+    （plugins/<id>/shot-1.png），清单只记相对路径，App 自己拼 raw 地址。
+    🔴 不收外链：每打开一次市场就会打到作者服务器一次，等于把用户 IP 送出去。
+    """
+    d = os.path.join(PLUG, pid)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for fn in sorted(os.listdir(d)):
+        if fn.startswith('_') or not fn.lower().endswith(SHOT_EXT):
+            continue
+        out.append('plugins/%s/%s' % (pid, fn))
+    return out[:3]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true', help='只打印，不写清单')
@@ -130,10 +151,11 @@ def main():
         size = len(text.encode('utf-16-le')) // 2      # UTF-16 码元数，同 App 的 text.length
         sha = hashlib.sha256(text.encode('utf-8')).hexdigest()
         prev = by_id.get(pid)
+        shots = shots_of(pid)
 
         if prev and prev.get('size') == size and prev.get('sha256') == sha \
-                and prev.get('file') == rel:
-            continue                                    # 文件没变，一条都不动
+                and prev.get('file') == rel and (prev.get('shots') or []) == shots:
+            continue                                    # 文件和截图都没变，一条都不动
 
         m = meta(text, pid)
         author = who(rel) or (prev or {}).get('by') or OWNER
@@ -150,13 +172,16 @@ def main():
             'by': author,
             'at': when(rel),
             'role': (prev or {}).get('role') or ('作者' if author == OWNER else ''),
+            'shots': shots,
         }
         if prev:
             print('更新 %s → v%s（code %s → %s）' % (pid, ver, prev.get('code'), entry['code']))
             d['plugins'] = [entry if p.get('id') == pid else p for p in d['plugins']]
         else:
             print('新增 %s v%s（%d 字符，%s）' % (pid, ver, size, author))
-            d['plugins'].append(entry)
+            # 2026-11-29：新上架的排最前。以前 append 到末尾，清单满员后
+            # 新插件正好被 App 的 `.slice(0, N)` 裁掉，市场里看不见也不报错。
+            d['plugins'].insert(0, entry)
         by_id[pid] = entry
         changed = True
 
