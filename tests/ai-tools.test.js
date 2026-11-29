@@ -160,8 +160,17 @@ AI.setKey('sk-test'); AI.clear(); AI.open();
   ok(aiSrc.indexOf('说了哪个 App 就把那个填进 name')>=0, '工具描述写明快递能跳');
 
   // 5) 发版流程：对外下载地址固定
-  const handoff=fs.readFileSync(path.join(__dirname,'..','..','交接包.md'),'utf8');
-  ok(handoff.indexOf('对外下载地址一律用 GitHub 直链')>=0, '下载地址规则已写进交接包');
+  // 🔴 2026-11-29：交接包.md 是开发机上的内部文档，压根不在仓库里（也不该在）。
+  // 原来这里直接 readFileSync，CI 里就是 ENOENT 整个用例文件崩掉：
+  //   Error: ENOENT ... open '/home/runner/work/jiangcaitong/交接包.md'
+  // 于是公开仓库的每一次 PR check 都被这一行弄红。有就查，没有就跳过。
+  const handoffPath = path.join(__dirname, '..', '..', '交接包.md');
+  if (fs.existsSync(handoffPath)) {
+    const handoff = fs.readFileSync(handoffPath, 'utf8');
+    ok(handoff.indexOf('对外下载地址一律用 GitHub 直链') >= 0, '下载地址规则已写进交接包');
+  } else {
+    console.log('[SKIP] 交接包.md 不在本机（内部文档），跳过下载地址规则那条');
+  }
 
   // ---- U116：撤销是一个真工具，不是让模型再改一遍 ----
   ok(aiSrc.indexOf("undo: { risk: false, label: '撤销改课' }")>=0, 'undo 在白名单里');
