@@ -75,16 +75,23 @@ def when(path):
     return day or datetime.date.today().isoformat()
 
 
-def meta(text, pid):
-    """从文件头注释读名字 / 标签 / 简介。"""
+def meta(text, pid, prev=None):
+    """从文件头注释读名字 / 标签 / 简介。
+
+    2026-11-29：文件头没写 `@name/@tag/@desc` 时，**沿用清单里原来的值**。
+    老插件（week-progress）就是这样：只有 plugin({name:...})，文件头没注释，
+    重建时被退成目录名、简介清空 —— 市场卡片变成「week-progress / 插件」，
+    详情还误报「市场里已经没有这个插件了」。
+    """
     head = text[:600]
     got = {}
     for key, val in META.findall(head):
         got.setdefault(key, val.strip())
+    prev = prev or {}
     return {
-        'name': (got.get('name') or pid)[:20],
-        'tag': (got.get('tag') or '插件')[:10],
-        'desc': (got.get('desc') or '')[:90],
+        'name': (got.get('name') or prev.get('name') or pid)[:20],
+        'tag': (got.get('tag') or prev.get('tag') or '插件')[:10],
+        'desc': (got.get('desc') or prev.get('desc') or '')[:90],
     }
 
 
@@ -120,7 +127,7 @@ SHOT_EXT = ('.png', '.jpg', '.jpeg', '.webp')
 
 
 def shots_of(pid):
-    """插件目录里的样例截图：按文件名排序，最多 3 张。
+    """插件目录里的样例截图：按文件名排序，最多 5 张。
 
     2026-11-29：市场要显示「样例图片」。作者把图放在插件同一个目录里
     （plugins/<id>/shot-1.png），清单只记相对路径，App 自己拼 raw 地址。
@@ -134,7 +141,7 @@ def shots_of(pid):
         if fn.startswith('_') or not fn.lower().endswith(SHOT_EXT):
             continue
         out.append('plugins/%s/%s' % (pid, fn))
-    return out[:3]
+    return out[:5]
 
 
 def main():
@@ -163,7 +170,7 @@ def main():
             prev.get('size') == size and prev.get('sha256') == sha
             and prev.get('file') == rel)
 
-        m = meta(text, pid)
+        m = meta(text, pid, prev)
         # 更新时保留清单里原来的提交人：本地 git 的 user.name 往往不是 GitHub 帐号
         # （2026-11-29 就撞上：by 从 Vesper-a11y 被改成了 Vesper）。
         author = (prev or {}).get('by') or who(rel) or OWNER

@@ -139,8 +139,8 @@ const ZL = { scan: false, sheet: false, billsTry: 0, billsOpen: false, prog: '',
    自动改成 build_apk.py 里的 VERSION_NAME / VERSION_CODE —— 这里照旧要写，
    但**不用手改**，改了也会被覆盖。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '1.0.4';
-const APP_CODE = 6;
+const APP_VERSION = '1.0.5';
+const APP_CODE = 7;
 
 /* 2026-11-23：这里原来有 HELP_URL（功能说明书，指向 hobson.cc/help/）。
    「说明」按钮删了，地址也一起删 —— 那一页是原作者站点的航院通说明书。 */
@@ -13823,6 +13823,19 @@ const ABOUT_QQ = '1135309695';
  * 文案是正常软件话术，一句一件事，不写接口 / 版本号机制这类内部说法。
  */
 const BUILTIN_CHANGELOG = [
+  { v: '1.0.5', date: '2026-11-29', groups: [
+      { t: '插件市场', items: [
+          '点插件卡片能看详细介绍：作者、版本、大小、更新时间、装没装',
+          '插件可以带样例截图，卡片露第一张，详情里能横着滑（最多 5 张）',
+          '市场不再只显示 8 个，新上架的排最前面',
+          '「我也做一个」下面写清了模板和截图放哪'
+      ]},
+      { t: '更好用', items: [
+          '「+ 组件」改回打勾显示 / 隐藏，勾掉不用的就收起来',
+          '学习助手的「撤销」变成右上角那颗按钮，关掉软件再打开也能撤',
+          '学习助手开着时按返回键，先收起助手回课表，不再直接退出软件'
+      ]}
+  ]},
   { v: '1.0.4', date: '2026-11-28', groups: [
       { t: '新功能', items: [
           '学习页顶上多了「签到」，和「学习通」「中国大学 MOOC」并排',
@@ -21233,7 +21246,7 @@ function pluginShots(v) {
       return /^https:\/\/(raw\.githubusercontent\.com|github\.com|objects\.githubusercontent\.com)\//i.test(s) ? s : '';
     }
     return PLUGIN_RAW + s.replace(/^\/+/, '');
-  }).filter(Boolean).slice(0, 3);
+  }).filter(Boolean).slice(0, 5);
 }
 
 /** 清单里一条 → 规整成固定形状。字段不全的直接丢掉（宁可少一个，不装半个）。 */
@@ -22171,9 +22184,13 @@ function openPluginDetail(id) {
     '<div class="sh-title">' + esc(name) +
       (p && p.tag ? ' <span class="plg-tag">' + esc(p.tag) + '</span>' : '') +
     '</div>' +
+    /* 2026-11-29：没写简介 ≠ 已下架。以前这两件事共用一句「市场里已经没有
+     * 这个插件了」，作者没写 @desc 时就会吓人一跳。 */
     (p && p.desc
       ? '<p class="plg-det-desc">' + esc(p.desc) + '</p>'
-      : '<p class="plg-det-desc">市场里已经没有这个插件了，只能从本机删掉。</p>') +
+      : (p
+        ? '<p class="plg-det-desc">这个插件没写简介。</p>'
+        : '<p class="plg-det-desc">市场里已经没有这个插件了，只能从本机删掉。</p>')) +
     (p && p.shots && p.shots.length
       ? '<div class="plg-shots">' + p.shots.map((u, i) =>
           '<img src="' + esc(u) + '" alt="' + esc(name) + ' 的截图 ' + (i + 1) +
@@ -22187,11 +22204,13 @@ function openPluginDetail(id) {
       '<div><span>状态</span><b>' + state + '</b></div>' +
       '<div><span>标识</span><b class="plg-det-id">' + esc(id) + '</b></div>' +
     '</div>' +
+    /* 2026-11-29：关闭放左，下载 / 更新放右（用户「下载和关闭换个位置」）。
+     * 主操作靠右是安卓的习惯，拇指也更容易够到。 */
     '<div class="sheetbtns">' +
+      '<button class="btn" id="plgDetClose">关闭</button>' +
+      (cur ? '<button class="btn" id="plgDetRm">删除</button>' : '') +
       (p && !cur ? '<button class="btn primary" id="plgDetAct" data-act="in">下载</button>' : '') +
       (p && cur && up ? '<button class="btn primary" id="plgDetAct" data-act="up">更新</button>' : '') +
-      (cur ? '<button class="btn" id="plgDetRm">删除</button>' : '') +
-      '<button class="btn" id="plgDetClose">关闭</button>' +
     '</div>';
   $('sheetMask').hidden = false;
   pluginShotWire($('sheetBody'));
@@ -22315,41 +22334,19 @@ function openPluginMarket() {
  * 🔴 App 里没有服务器，所以**只能经我手**：审核 → 我传到 GitHub → 清单加一行。
  *    这也是「只能在 GitHub 下载」这条能站得住的原因 —— 用户发来的文件不会被
  *    直接装进 App。 */
-/** 「我也做一个」（U119）：**直接去 GitHub 新建文件**，提交时 GitHub 自动开 PR。
- *  用户 2026-11-28 原话：「点我也做一个之后应该直接跳转到 GitHub 交插件的位置
- *  也就是 pr」—— 所以上一版那个「发群里 / 提 Issue」的中间弹层整块删掉了。
- *  2026-11-29：以前只跳空白页（注释说「模板塞进剪贴板」，其实从没实现）。
- *  现在把 plugins/_template.js 全文内嵌成 PLUGIN_TPL_TEXT，用 GitHub 的
- *  `?filename=&value=` 直接预填，作者落地就能改。
- *  🔴 模板改了要重跑 `python tools/embed_template.py`，否则这里是旧版。 */
-const PLUGIN_NEW_FILE = 'plugins/my-plugin/1.0.0.js';
-/* @@PLUGIN_TPL_BEGIN@@ */
-const PLUGIN_TPL_TEXT = "/* 酱菜通插件模板 —— 复制这个文件，改掉里面的字就是一个插件。\n *\n * 🔴 开头这三行注释是给市场卡片用的（改完记得一起改）：\n *    @name  卡片标题，最多 20 字\n *    @tag   右上角那个小标签，最多 10 字\n *    @desc  一句话简介，最多 90 字\n *    不写也能上架，只是名字会退回用目录名、标签写「插件」。\n *\n * 清单（plugins/index.json）**不用你写**：合并进 main 之后，仓库会自己算出字符数和\n * sha256 写进去，提交人是你的 GitHub 帐号。你只管交这一个 .js 文件。\n *\n * 想要截图出现在市场里：把图放进同一个目录，命名 `shot-1.png`（最多 3 张）。\n * 合并后脚本自动扫进清单，卡片露第一张，详情里能横着滑。外链图不显示。\n *\n * 插件能干的事（想用哪个用哪个，也可以一起用）：\n *\n *   ① 在生活页画一张卡      html / css        （写函数就每次重画都重新求值）\n *   ② 有自己的整页界面      page{ html, css, on, title, refresh }\n *   ③ 改 App 的外观         style             （全局 CSS，卸载自动还原）\n *   ④ 调宿主：路由、页面、底部导航、配置、原生   plugin.host\n *\n * 🔴 插件是放开的，不是只有 ①②③：`plugin.host` 里是整套宿主，随便调。\n *    插件代码本身就跑在宿主作用域里，switchTab('me')、store.get(...)、CFG 这些\n *    全局的东西直接写也能用（plugin.host 只是给你个整齐的入口）。\n *\n *    plugin.host.route.go('me')            切到某一页（'schedule' 'exams' 'campus' 'me' …）\n *    plugin.host.route.back()              从插件页返回\n *    plugin.host.route.cur()               现在是哪一页\n *    plugin.host.route.add({name,title,html,css,back})\n *                                          注册一整页：切过去就能看到，左上角自带返回\n *    plugin.host.route.remove(name)        撤掉这一页\n *    plugin.host.route.list()              App 现在有哪些页面\n *\n *    plugin.host.nav.add({tab,label,icon,before})\n *                                          底部加一格（tab 要和你注册的页面同名，点了才切过去）\n *    plugin.host.nav.remove(tab)           去掉一格\n *    plugin.host.nav.setLabel(tab,文字)     改某一格的字\n *    plugin.host.nav.setIcon(tab,svg)      换某一格的图标\n *    plugin.host.nav.list()                底部现在有哪几格\n *\n *    plugin.host.cfg.all()                 整份设置（对象，直接改）\n *    plugin.host.cfg.get(k) / set(k,v)     读 / 改一项\n *    plugin.host.cfg.save()                改完调这个才落盘\n *\n *    plugin.host.store.get / set / del     本机存储（可以存任意键）\n *    plugin.host.store.keys()              本机都存了些什么\n *\n *    plugin.host.native.*                  原生能力（下载、日历、蓝牙、通知……）\n *    plugin.host.android.*                 原生桥接本体\n *    plugin.host.win / doc / $ / $$        浏览器那一套\n *    plugin.host.toast(文字)               弹一句\n *\n *    还有原来那几个顺手的小接口：\n *    plugin.data(键, 值)   存 / 读自己的数据（只写一个参数就是读）\n *    plugin.week()         现在是第几周\n *    plugin.total()        这学期一共几周\n *    plugin.today()        今天 { m, d, w, text }\n *    plugin.back()         从自己那一页返回生活页\n *\n * 🔴 两条底线（写插件的人要心里有数）：\n *    1. 不能删、不能覆盖 App 本体的源码和安装包。这两样在手机上是只读的，\n *       你也没有任何写文件/删文件的入口 —— 想干也干不了，别在这上面花时间。\n *    2. 卸载插件时，它带来的所有改动都会被清干净：你经 host 写的每个存储键\n *       App 都记着安装前的原值，卸载时逐个还回去；页面、导航、塞进界面的东西\n *       都靠卸载后重载一次清掉。所以放心改，用户删掉就回原样。\n *\n * 交互怎么写：HTML 里给元素写 data-act=\"名字\"，再在 on 里放同名函数。\n * 点完 App 会自动重画一次 —— 在 on 里改完 plugin.data，界面自己就更新了。\n *\n * 样式怎么写：\n *   · 卡片和 page 的 css 会自动加前缀，写 body{…} 只影响你自己；\n *     @media 里照样生效。想贴边就写 .plgv{padding:0} / .plgpg{padding:0}。\n *   · 想跟 App 配色一致就用这些变量（浅色深色自动切）：\n *       var(--text) 正文   var(--sub) 次要字   var(--line) 分隔线\n *       var(--card) 卡面   var(--accent) 主色  var(--accent-soft) 主色淡底\n *   · 也能直接用 App 现成的类：class=\"btn primary block\"、class=\"card\"、class=\"row\"。\n *   · style（外观插件）**不做**作用域 —— 要换肤就得改整页，写好自己先看一眼。\n *\n * 写好后在 App 里点「插件市场 → 我也做一个」，会打开 GitHub 新建文件页：\n * （新建页是空白的，记得先把这个模板复制过去）贴进去、路径写成\n * plugins/<id>/<版本>.js，提交就是一个 PR。\n * 维护者看过代码、合并进 main 就上架了；index.json 那一行由脚本自动补，不用你写。\n */\nplugin({\n  name: '空教室',\n  tag: '自习',\n\n  /* ① 生活页那张卡：只画个摘要，点进去看全部。 */\n  html: () => '' +\n    '<div class=\"ec-top\">' +\n      '<b>' + (Number(plugin.data('n')) || 0) + '</b><span>间空着</span>' +\n    '</div>' +\n    '<p class=\"ec-tip\">点开看是哪几间</p>',\n  css: [\n    '.ec-top{display:flex;align-items:baseline;gap:6px;padding:2px 0 6px}',\n    '.ec-top b{font-size:34px;font-weight:700;color:var(--text);line-height:1}',\n    '.ec-top span{font-size:13px;color:var(--sub)}',\n    '.ec-tip{margin:0;font-size:12px;color:var(--sub)}'\n  ].join('\\n'),\n\n  /* ② 点卡片进来的一整页。想怎么排就怎么排。 */\n  page: {\n    title: '空教室',\n    html: () => {\n      const list = plugin.data('list') || ['A101', 'B203', 'C305'];\n      return '' +\n        '<p class=\"ep-h\">今天空着的（示例数据）</p>' +\n        '<div class=\"ep-list\">' +\n          list.map((r, i) =>\n            '<button class=\"ep-row\" data-act=\"pick\" data-i=\"' + i + '\">' +\n              '<b>' + r + '</b><span>点一下记住它 ›</span>' +\n            '</button>').join('') +\n        '</div>' +\n        '<button class=\"btn primary block\" data-act=\"back\">回生活页</button>';\n    },\n    css: [\n      '.ep-h{margin:2px 0 10px;font-size:13px;color:var(--sub)}',\n      '.ep-list{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}',\n      '.ep-row{display:flex;justify-content:space-between;align-items:center;',\n      '  padding:16px;border:0;border-radius:16px;background:var(--card);',\n      '  box-shadow:var(--shadow-card);font-size:16px;color:var(--text)}',\n      '.ep-row:active{opacity:.7}',\n      '.ep-row span{font-size:12px;color:var(--sub)}'\n    ].join('\\n'),\n    on: {\n      pick(el) {\n        plugin.data('picked', el.querySelector('b').textContent);\n        plugin.toast('记住了：' + plugin.data('picked'));\n      },\n      back() { plugin.back(); }\n    }\n  }\n\n  /* ③ 只改外观的插件长这样（想试就取消注释、删掉上面那些）：\n   *\n   * style: [\n   *   ':root{--accent:#123456;--accent-soft:#e8eefb}',\n   *   '.lifew{border-radius:22px}'\n   * ].join('\\n')\n   */\n});\n\n/* ④ 要自己的整页、要底部多一格 —— 放在 plugin({...}) 外面写（取消注释就能跑）：\n *\n * // 注册一整页：切过去就能看到，左上角自带返回，返回去哪由 back 定\n * plugin.host.route.add({\n *   name: 'ecroom',\n *   title: '空教室',\n *   html: '<p class=\"ec-h\">今天 A101、B203 空着</p>',\n *   css: '.ec-h{font-size:15px;color:var(--text)}',\n *   back: 'campus'\n * });\n *\n * // 底部加一格，点了切到那一页（tab 必须和上面注册的 name 一样）\n * plugin.host.nav.add({ tab: 'ecroom', label: '空教室', before: 'me' });\n *\n * // 改一项设置，记得 save 才落盘\n * plugin.host.cfg.set('ecOn', true);\n * plugin.host.cfg.save();\n *\n * // 插件卸载时这些都会被清掉（存储键还原、页面和导航随重载消失），不用自己收尾。\n */\n";
-/* @@PLUGIN_TPL_END@@ */
-
-function pluginNewUrl() {
-  const base = PROJECT_HOME_GITHUB + '/new/main/plugins';
-  try {
-    const v = encodeURIComponent(PLUGIN_TPL_TEXT || '');
-    // 浏览器对 URL 长度有上限；万一以后模板涨得很大，宁可不带内容也别打不开。
-    if (v && v.length < 60000) {
-      return base + '?filename=' + encodeURIComponent(PLUGIN_NEW_FILE) + '&value=' + v;
-    }
-  } catch (e) { /* 落到不带模板的地址 */ }
-  return base;
-}
+/** 「我也做一个」（U119）：直接去 GitHub 新建文件，提交时自动开 PR。
+ *  2026-11-29：用户明确**不要自动带模板** —— 把整份模板塞进 ?value= 会让 URL
+ *  超长，GitHub 直接回「Whoa there! Your request URL is too long」，反而打不开。
+ *  所以只跳空白新建页；模板和截图放哪，写在按钮下面那行小字里。 */
+const PLUGIN_NEW_URL = PROJECT_HOME_GITHUB + '/new/main/plugins';
 
 function openPluginSubmit() {
-  const url = pluginNewUrl();
   let ok = false;
   if (NATIVE && window.NativeApi && typeof window.NativeApi.openUrl === 'function') {
-    try { ok = !!window.NativeApi.openUrl(url); } catch (e) { ok = false; }
+    try { ok = !!window.NativeApi.openUrl(PLUGIN_NEW_URL); } catch (e) { ok = false; }
   }
-  if (ok) {                             // 已经到 GitHub 新建文件页了
-    toast('模板已经填好，改完提交就是 PR', 2600);
-    return;
-  }
-  if (wtCopy(url)) toast('打不开浏览器，地址已复制', 3200);
+  if (ok) return;                       // 已经到 GitHub 新建文件页了
+  if (wtCopy(PLUGIN_NEW_URL)) toast('打不开浏览器，地址已复制', 3200);
   else toast('打不开浏览器，过会儿再试', 2600);
 }
 

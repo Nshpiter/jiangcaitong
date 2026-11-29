@@ -99,7 +99,7 @@ const install = (id, code) => {
 
   const H = w.__H || {};
   ok(!H.err, '插件整段跑完没抛错' + (H.err ? '：' + H.err : ''));
-  ok(H.ver === '1.0.4', 'plugin.host.version 拿到宿主版本（' + H.ver + '）');
+  ok(H.ver === '1.0.5', 'plugin.host.version 拿到宿主版本（' + H.ver + '）');
   ok(H.hostKeys.indexOf('route') >= 0 && H.hostKeys.indexOf('nav') >= 0 &&
      H.hostKeys.indexOf('cfg') >= 0 && H.hostKeys.indexOf('store') >= 0 &&
      H.hostKeys.indexOf('native') >= 0, 'host 上有 route / nav / cfg / store / native：' + H.hostKeys.join(','));

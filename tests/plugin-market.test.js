@@ -127,8 +127,9 @@ const entry = (id, extra) => Object.assign({
 
   // ---------------- ④ 截图 ----------------
   const shots = A.pluginShots(['plugins/q0/shot-1.png', 'https://evil.example/track.png',
-    'plugins/q0/shot-2.jpg', 'plugins/q0/shot-3.png', 'plugins/q0/shot-4.png']);
-  ok(shots.length === 3, '最多 3 张，外链丢掉：' + shots.length);
+    'plugins/q0/shot-2.jpg', 'plugins/q0/shot-3.png', 'plugins/q0/shot-4.png',
+    'plugins/q0/shot-5.png', 'plugins/q0/shot-6.png']);
+  ok(shots.length === 5, '最多 5 张，外链丢掉：' + shots.length);
   ok(shots[0] === RAW + 'plugins/q0/shot-1.png', '相对路径拼成 raw 地址');
   ok(!shots.some((u) => u.indexOf('evil.example') >= 0), '外链截图一个都没留');
   ok(A.PLG.index.plugins[0].shots.length === 1, '清单里的 shots 透传进 market 数据');
