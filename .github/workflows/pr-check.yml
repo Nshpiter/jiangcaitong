@@ -25,7 +25,11 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # 🔴 2026-11-29：Node 20 已经跑不动了 —— jsdom@^31 拉进来的 undici 用了
+          # createZstdDecompress（Node 22 才有），19 个用例全在 require 阶段崩掉：
+          #   TypeError: Cannot read properties of undefined (reading 'bind')
+          # 这是仓库自己的坑，跟投稿人的代码无关，外部 PR 一律被冤枉成红叉。
+          node-version: '22'
 
       - name: Install deps
         # 🔴 npm ci 按 lockfile 装、--ignore-scripts 不跑安装脚本：
