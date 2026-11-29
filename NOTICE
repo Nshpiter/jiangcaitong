@@ -1,0 +1,75 @@
+酱菜通 (JiangCaiTong)
+Copyright 2026 Hobson
+Copyright 2026 JiangCaiTong contributors (江财适配与衍生部分)
+
+本产品以 Apache License 2.0 授权，完整条款见同目录 LICENSE。
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+
+======================================================================
+一、上游项目：航院通 (HangYuanTong)
+======================================================================
+
+本仓库是 Hobson「航院通」的修改版：为江西财经大学（江财）金智教务做了适配，
+删除了原项目中指向原学校系统的模块、原作者的发布 / 统计服务与检查更新模块，
+并对界面、插件机制与原生桥做了大量修改（Apache-2.0 §4(b) 的变更说明）。
+
+源自上游的部分继续按 MIT 许可分发，原版权与许可声明原样保留如下：
+
+    Copyright (c) 2026 Hobson
+    Copyright (c) 2026 JiangCaiTong contributors (江财适配与衍生部分)
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+
+======================================================================
+二、第三方组件
+======================================================================
+
+1) jsQR 1.4.0 —— https://github.com/cozmo/jsQR
+   Apache License 2.0，原样使用、未修改（web/jsqr.js）。
+   许可证全文随仓库保存为 web/jsqr-LICENSE.txt；
+   APK 内为同一份文件（assets/web/jsqr.js 与 jsqr-LICENSE.txt）。
+
+2) 仅采用设计色值，不含对方代码：
+   - Tailwind CSS 官方色板（MIT）：web/app.css 浅色主题的 200 / 800 两档色值。
+   - khkdfsj/campus-frontend-template（MIT）：site/index.html 的六档天色渐变。
+
+3) 仅参考公开接口 / 时序，未复制代码：
+   - WaterWidget（nocookies111/life-798，MIT）：只用包名字符串
+     com.water.widget 做「是否安装」检测与 Intent 拉起。
+   - FlandreSY（amamiyakazuki/FlandreSY，MIT）：热水蓝牙的开水时序与参数顺序参考。
+
+4) 开发期依赖，不随产物分发：jsdom（MIT），仅用于 tests/ 下的界面测试。
+
+本仓库不包含 GPL / AGPL 代码。对以 AGPL 发布的第三方项目
+（如 ChaoxingSignFaker / 随地大小签），只按其公开的接口行为自行实现，
+未复制其源码；今后若引用其代码片段，该片段必须单独标注 AGPL-3.0。

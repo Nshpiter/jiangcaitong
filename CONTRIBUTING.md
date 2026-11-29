@@ -111,6 +111,14 @@ node --check web/jxufe_native.js
 
 推荐：合并后用 `Squash and merge`（一个功能一个提交，方便 cherry-pick 回原仓库）。
 
+## 许可
+
+本项目以 [Apache-2.0](LICENSE) 发布；上游「航院通」的 MIT 声明与第三方组件清单见 [NOTICE](NOTICE)。
+
+提 PR 即表示你同意：你提交的内容按 **Apache-2.0** 授权给本项目分发（inbound = outbound），
+并且你有权这样授权。参考或改写了别人的代码，请在 PR 里注明来源与许可；
+GPL / AGPL 这类带传染性的代码不要整段搬进来 —— 插件也一样，只能自己写。
+
 ## 行为准则
 
 - 不讨论政治、学校立场等无关话题。
