@@ -3,9 +3,9 @@
   "plugins": [
     {
       "id": "week-progress",
-      "name": "学期进度",
-      "tag": "这周第几周",
-      "desc": "本周第几周、还剩几周；点一下看今天几号",
+      "name": "week-progress",
+      "tag": "插件",
+      "desc": "",
       "ver": "1.0.0",
       "code": 1,
       "file": "plugins/week-progress/1.0.0.js",
@@ -13,7 +13,10 @@
       "sha256": "58fa7de8c2e6e10aff271a6f826874fac3163267d133b3724942cf205d4afbf0",
       "by": "Vesper-a11y",
       "at": "2026-11-28",
-      "role": "作者"
+      "role": "作者",
+      "shots": [
+        "plugins/week-progress/shot-1.jpg"
+      ]
     }
   ]
 }

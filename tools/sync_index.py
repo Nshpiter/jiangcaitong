@@ -157,15 +157,24 @@ def main():
                 and prev.get('file') == rel and (prev.get('shots') or []) == shots:
             continue                                    # 文件和截图都没变，一条都不动
 
+        # 2026-11-29：只加 / 换截图**不算新版本**。code 一涨，所有已装用户
+        # 都会看到一次「可更新」，点下去装的还是同一份代码。
+        content_changed = bool(prev) and not (
+            prev.get('size') == size and prev.get('sha256') == sha
+            and prev.get('file') == rel)
+
         m = meta(text, pid)
-        author = who(rel) or (prev or {}).get('by') or OWNER
+        # 更新时保留清单里原来的提交人：本地 git 的 user.name 往往不是 GitHub 帐号
+        # （2026-11-29 就撞上：by 从 Vesper-a11y 被改成了 Vesper）。
+        author = (prev or {}).get('by') or who(rel) or OWNER
         entry = {
             'id': pid,
             'name': m['name'],
             'tag': m['tag'],
             'desc': m['desc'],
             'ver': ver,
-            'code': (int(prev.get('code') or 0) + 1) if prev else 1,
+            'code': ((int(prev.get('code') or 0) + 1) if content_changed
+                     else int(prev.get('code') or 0)) if prev else 1,
             'file': rel,
             'size': size,
             'sha256': sha,
