@@ -1,0 +1,106 @@
+name: Auto merge plugin PRs
+
+# 2026-11-29：插件作者提交后不用等维护者点合并。
+#
+# 🔴 为什么用 workflow_run 而不是 pull_request_target：
+#    pull_request_target 跑在默认分支、带写权限，一旦 checkout 了 fork 的 PR 代码
+#    就等于把 GITHUB_TOKEN 送给作者。这里**全程不 checkout PR 代码**，只通过 API
+#    读检查结果、查改动文件、发合并命令。检查本身仍由 pr-check.yml 在隔离的
+#    pull_request 环境里跑（fork PR 拿不到 secrets）。
+#
+# 🔴 作者可以在自己的 PR 里改 .github/workflows/pr-check.yml，让检查全绿。
+#    所以下面的「改动范围」硬闸不只看 .github/，而是只放行 plugins/** ——
+#    检查脚本、package.json、sync_index.py 一律不许动。
+#
+# 只对指定作者生效；其他人的 PR 仍走人工审核。
+
+on:
+  workflow_run:
+    workflows: ["PR check"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-merge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == 'workuntildeathcoming/jiangcaitong'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 校验后自动合并插件 PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          ALLOWED_AUTHOR: workuntildeathcoming
+        run: |
+          set -euo pipefail
+
+          echo "检查来源: ${{ github.event.workflow_run.head_repository.full_name }}"
+          echo "PR head sha: $HEAD_SHA"
+
+          # ---- 1. 找到这个 sha 对应的未合并 PR ----
+          gh api "repos/$GH_REPO/pulls?state=open&per_page=100" > /tmp/open-prs.json
+          PR_NUM=$(jq -r --arg sha "$HEAD_SHA" 'map(select(.head.sha == $sha)) | .[0].number // empty' /tmp/open-prs.json)
+          if [ -z "$PR_NUM" ]; then
+            echo "没有对应的 open PR（可能已合并或已关闭），跳过。"
+            exit 0
+          fi
+          echo "命中 PR #$PR_NUM"
+
+          # ---- 2. 作者白名单 ----
+          gh api "repos/$GH_REPO/pulls/$PR_NUM" > /tmp/pr.json
+          AUTHOR=$(jq -r '.user.login' /tmp/pr.json)
+          STATE=$(jq -r '.state' /tmp/pr.json)
+          MERGEABLE=$(jq -r '.mergeable // false' /tmp/pr.json)
+          if [ "$AUTHOR" != "$ALLOWED_AUTHOR" ]; then
+            echo "作者 $AUTHOR 不在白名单，跳过。"
+            exit 0
+          fi
+          if [ "$STATE" != "open" ] || [ "$MERGEABLE" != "true" ]; then
+            echo "PR 不可合并（state=$STATE mergeable=$MERGEABLE），跳过。"
+            exit 0
+          fi
+
+          # ---- 3. 改动范围硬闸：只允许 plugins/** ----
+          # 这一步是安全底线：作者若改了检查脚本/package.json/App 代码，
+          # 即便检查全绿也不自动合并，交回人工。
+          gh pr diff "$PR_NUM" --name-only --repo "$GH_REPO" > /tmp/changed.txt
+          echo "改动文件:"
+          cat /tmp/changed.txt
+          BAD=$(grep -vE '^plugins/' /tmp/changed.txt | sed '/^$/d' || true)
+          if [ -n "$BAD" ]; then
+            echo "::warning::PR 含 plugins/ 以外的改动，不自动合并，需人工审查："
+            echo "$BAD"
+            gh pr comment "$PR_NUM" --repo "$GH_REPO" --body \
+              '自动检查已通过，但这次改动包含 `plugins/` 以外的文件，按规则不自动合并，等维护者人工审查。' || true
+            exit 0
+          fi
+          if [ ! -s /tmp/changed.txt ]; then
+            echo "没有检测到改动，跳过。"
+            exit 0
+          fi
+
+          # ---- 4. 复核该 sha 上所有检查都是绿的 ----
+          # workflow_run.conclusion 只保证 pr-check 一个工作流；这里再看一眼全部 check。
+          BAD_CHECKS=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
+            --jq '[.check_runs[] | select(.status != "completed" or .conclusion != "success")] | length')
+          if [ "$BAD_CHECKS" != "0" ]; then
+            echo "还有 $BAD_CHECKS 项检查未完成或未通过，跳过。"
+            exit 0
+          fi
+
+          # ---- 5. squash 合并 ----
+          gh pr merge "$PR_NUM" --repo "$GH_REPO" --squash \
+            --subject "feat(插件): 自动合并 $(gh pr view "$PR_NUM" --repo "$GH_REPO" --json title --jq .title)"
+          echo "PR #$PR_NUM 已自动合并。"
+          gh pr comment "$PR_NUM" --repo "$GH_REPO" --body \
+            '自动检查全部通过，改动仅限 `plugins/`，已按 squash 自动合并。合并后 `Plugin index` 会再核一遍清单。' || true
