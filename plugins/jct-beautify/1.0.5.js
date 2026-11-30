@@ -645,8 +645,11 @@ var BASE_CSS = [
   '#wkTrack.jct-swap{animation:jctSwapIn .26s ease-out}',
   '@keyframes jctSwapIn{from{opacity:.4}to{opacity:1}}',
   /* 周 <-> 日切换：宿主会 hidden/wrap 整套换一遍、重建日轨道，瞬间重排会「卡一下」。
-     给整个滚动区一层短淡入盖住重排；不带位移，位移会被看成上下跳。 */
-  '#schScroll.jct-view{animation:jctSwapIn .24s ease-out}',
+     ⚠️ 动画只能加在滚动区的**子元素**上：给 #schScroll 本身挂 opacity 动画会
+     把它提升成合成层，宿主在切换后同步写的 scrollTop=0 会被延后/吞掉，看起来
+     就是「点切视图没反应、卡在原来那一屏」。子元素淡入同样能盖住重排那一帧，
+     又不碰滚动容器，点击和 scrollTop 都按原样走。 */
+  '#schScroll.jct-view>#*{animation:jctSwapIn .24s ease-out}',
   /* 左栏：只放课程信息（状态 + 课程名 + 地点）；右栏：所有时间信息，不画分隔线 */
   '.jct-now .main{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px}',
   '.jct-now .k{font-size:11px;font-weight:650;color:var(--accent);letter-spacing:.04em;white-space:nowrap}',
@@ -1624,14 +1627,21 @@ function mountHeader() {
     var b = h.querySelector('#jctView');
     if (!b || b.__jctViewTap) return;
     b.__jctViewTap = 1;
+    /* 同一个按钮别再被通用的 tap() 挂一次 —— 两次点击 = 切过去又切回来，
+     * 表现就是「点了没反应」。旧版本残留的监听也靠这个标志挡住。 */
+    b.__jctTap = 1;
     b.addEventListener('click', function () {
       var sc = document.getElementById('schScroll');
-      if (sc) {
-        sc.classList.remove('jct-view');
-        void sc.offsetWidth;              /* 强制重排，让淡入能重复播放 */
-        sc.classList.add('jct-view');
-      }
-      var t = q('#viewToggle');
+      /* 动画只包一层 try：它再出错也不能挡住宿主切换 */
+      try {
+        if (sc) {
+          sc.classList.remove('jct-view');
+          void sc.offsetWidth;            /* 强制重排，让淡入能重复播放 */
+          sc.classList.add('jct-view');
+        }
+      } catch (e) {}
+      /* 优先用文档里的宿主按钮；旧 weekbar 若被换掉，q() 拿不到就不会切。 */
+      var t = document.getElementById('viewToggle') || q('#viewToggle');
       if (t) t.click();                    /* 宿主同步 renderSchedule */
       try { fitHeadRow(); } catch (e) {}
       try { fitSchedule(); } catch (e) {}
