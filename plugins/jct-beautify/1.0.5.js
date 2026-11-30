@@ -1,10 +1,10 @@
 /* @name 酱菜通美化
  * @tag 优化、美化
  * @desc 基于酱菜通原生UI美化；目前自带6款主题，适配深色浅色模式，可自行预览切换。
- * @ver 1.0.5-beta
+ * @ver 1.0.5
  */
 
-/* 酱菜通美化 1.0.5-beta
+/* 酱菜通美化 1.0.5
  * 一个文件就是一个插件：主题引擎 + 主题市场 + 自制主题 + 课表倒计时。
  * 主题 = 一份 JSON（颜色 / 圆角 / 字号 / 图标 / 插画），不改代码也能做。
  * 卸载即复原：样式表跟着插件一起被摘掉，存储键由宿主还账。
@@ -62,7 +62,7 @@ var ASSETS = {
  * 3) 所有插画都是内置矢量（data URI），不联网、不依赖图片文件。
  * ========================================================================== */
 
-var VER = '1.0.5-beta';
+var VER = '1.0.5';
 var SKIN_ID = 'jct-beautify-skin';
 var STORE_KEY = 'zt.plg.jct-beautify.themes';
 var PICK_KEY = 'zt.plg.jct-beautify.pick';
@@ -629,9 +629,9 @@ var BASE_CSS = [
   '.jct-nowslot{position:absolute;z-index:4;pointer-events:none}',
   '#page-schedule .grid-wrap{position:relative}',
   '#page-schedule #dayStrip{position:relative}',
-  '.jct-now{position:absolute;inset:0;margin:0;padding:7px 12px 8px;border-radius:16px;',
-  '  background:var(--card);box-shadow:var(--shadow-card);display:flex;flex-direction:column;',
-  '  justify-content:center;gap:1px;position:absolute;overflow:hidden;cursor:pointer;',
+  '.jct-now{position:absolute;inset:0;margin:0;padding:6px 12px 7px;border-radius:16px;',
+  '  background:var(--card);box-shadow:var(--shadow-card);display:flex;flex-direction:row;',
+  '  align-items:center;gap:10px;position:absolute;overflow:hidden;cursor:pointer;',
   '  pointer-events:auto;transform-origin:50% 0;transition:opacity .2s ease,transform .2s ease}',
   /* 2026-11-30：新建时播一次滑入淡入（动画结束自己清 class，内容刷新不重播） */
   '.jct-now.is-in{animation:jctNowIn .34s cubic-bezier(.2,.9,.25,1)}',
@@ -644,14 +644,25 @@ var BASE_CSS = [
      行高补偿改成宿主重画当帧同步完成（见 shell.js），这个动画只是让换周更顺。 */
   '#wkTrack.jct-swap{animation:jctSwapIn .26s ease-out}',
   '@keyframes jctSwapIn{from{opacity:.4}to{opacity:1}}',
-  '.jct-now .r1{display:flex;justify-content:space-between;align-items:baseline;gap:10px}',
-  '.jct-now .k{font-size:10.5px;font-weight:650;color:var(--accent);letter-spacing:.04em;white-space:nowrap}',
-  '.jct-now .t{font-size:10px;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap;',
-  '  overflow:hidden;text-overflow:ellipsis}',
-  '.jct-now .r2{font-size:13px;font-weight:600;color:var(--text);overflow:hidden;',
+  /* 周 <-> 日切换：宿主会 hidden/wrap 整套换一遍、重建日轨道，瞬间重排会「卡一下」。
+     给整个滚动区一层短淡入盖住重排；不带位移，位移会被看成上下跳。 */
+  '#schScroll.jct-view{animation:jctSwapIn .24s ease-out}',
+  /* 左栏：只放课程信息（状态 + 课程名 + 地点）；右栏：所有时间信息，不画分隔线 */
+  '.jct-now .main{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px}',
+  '.jct-now .k{font-size:11px;font-weight:650;color:var(--accent);letter-spacing:.04em;white-space:nowrap}',
+  '.jct-now .r2{font-size:14px;font-weight:600;color:var(--text);overflow:hidden;',
   '  text-overflow:ellipsis;white-space:nowrap;line-height:1.2}',
   '.jct-now .r2 em{font-style:normal;font-weight:400;font-size:10px;color:var(--sub);margin-left:5px}',
-  '.jct-now .t3{display:block;font-size:8.5px;line-height:1.1;color:var(--sub);opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+  '.jct-now .side{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;',
+  '  justify-content:center;gap:1px;padding-left:12px}',
+  '.jct-now .at{font-size:10px;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}',
+  '.jct-now .big{font-size:17px;font-weight:650;color:var(--accent);letter-spacing:.04em;',
+  '  font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.15}',
+  /* 课间大字太长会挤爆左栏：「距离下节课还有」降为小字前缀，时间仍是放大的主题色 */
+  '.jct-now .pre{font-style:normal;font-size:9px;font-weight:400;color:var(--sub);',
+  '  letter-spacing:0;margin-right:4px;vertical-align:2px}',
+  '.jct-now .t3{display:block;font-size:8.5px;line-height:1.1;color:var(--sub);opacity:.8;',
+  '  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}',
   '.jct-now .p{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--line)}',
   '.jct-now .p i{display:block;height:100%;background:var(--accent);border-radius:0 2px 2px 0;',
   '  transition:width .6s linear}',
@@ -1185,6 +1196,15 @@ function clockOf(min) {
   var m = ((min % 1440) + 1440) % 1440;
   return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2);
 }
+/* 「上节 XX 下课，已过 XX」只在同一大时段内出现：
+ * 第1-5节 / 第6-9节 / 第10-12节。第5→6（午休）、第9→10（晚餐）跨段，不显示。
+ * p 是 0-based 节次索引；不显示任何「午休/晚餐」字样，只是不写这句提示。 */
+function sameRing(pa, pb) {
+  if (typeof pa !== 'number' || typeof pb !== 'number') return false;
+  var ga = pa < 5 ? 0 : (pa < 9 ? 1 : 2);
+  var gb = pb < 5 ? 0 : (pb < 9 ? 1 : 2);
+  return ga === gb;
+}
 
 /* 现在看的是哪一天 / 哪一周 —— 只认宿主给的，认不出就不显示。 */
 function viewCtx() {
@@ -1417,24 +1437,37 @@ function paintNowBar() {
   var html = '';
   if (st.mode === 'live') {
     bar.setAttribute('data-mode', 'live');
-    html = '<div class="r1"><span class="k">正在上 · 第' + (st.p + 1) +
-      (st.endP > st.p ? '-' + (st.endP + 1) : '') + '节</span>' +
-      '<span class="t">' + clockOf(st.end) + ' 下课 · 还剩 ' + fmtLeft(st.left) + '</span></div>' +
-      '<div class="r2">' + esc(st.name) + (st.room ? '<em>' + esc(st.room) + '</em>' : '') + '</div>' +
-      '<div class="t3">' + (st.next
-        ? ('距离下节课还有 ' + fmtLeft(Math.max(0, st.next.a - (typeof nowMinute === 'function' ? nowMinute() : new Date().getHours() * 60 + new Date().getMinutes()))))
-        : '今天没有下一节课') + '</div>' +
+    /* 正在上课：右栏只给「下课时间 + 还剩」，不再显示「距离下节课」小字 */
+    html = '<div class="main">' +
+      '<span class="k">正在上 · 第' + (st.p + 1) +
+        (st.endP > st.p ? '-' + (st.endP + 1) : '') + '节</span>' +
+      '<span class="r2">' + esc(st.name) + (st.room ? '<em>' + esc(st.room) + '</em>' : '') + '</span>' +
+      '</div>' +
+      '<div class="side">' +
+        '<span class="at">' + clockOf(st.end) + ' 下课</span>' +
+        '<span class="big">还剩 ' + fmtLeft(st.left) + '</span>' +
+      '</div>' +
       '<div class="p"><i style="width:' + (st.ratio * 100).toFixed(1) + '%"></i></div>';
   } else {
     bar.setAttribute('data-mode', 'gap');
     var n = st.next;
-    html = '<div class="r1"><span class="k">课间</span>' +
-      '<span class="t">距离下节课还有 ' + fmtLeft(st.left) + '</span></div>' +
-      '<div class="r2">' + (n.c.name ? esc(n.c.name) : '下一节') +
-      '<em>' + clockOf(n.a) + ' 上课' + (n.c.room ? ' · ' + esc(n.c.room) : '') + '</em></div>' +
-      (st.prevLeft !== null && st.prevLeft <= 90
-        ? '<div class="t3">上节 ' + clockOf(st.prev.b) + ' 下课，已过 ' + fmtLeft(st.prevLeft) + '</div>'
-        : '');
+    /* 「上节已过」只在同段课间显示：1-5 / 6-9 / 10-12 节内。
+     * 跨午休(5→6)、晚餐(9→10) 不显示这句（也不写任何午休/晚餐字样）。 */
+    var showPrev = st.prevLeft !== null && st.prevLeft <= 90 &&
+      st.prev && sameRing(st.prev.p, n.p);
+    /* 课间/课前：右栏大字明确写「距离下节课还有 XX」，格式与上课时的「还剩 XX」同一套 */
+    html = '<div class="main">' +
+      '<span class="k">课间</span>' +
+      '<span class="r2">' + (n.c.name ? esc(n.c.name) : '下一节') +
+        (n.c.room ? '<em>' + esc(n.c.room) + '</em>' : '') + '</span>' +
+      '</div>' +
+      '<div class="side">' +
+        '<span class="at">' + clockOf(n.a) + ' 上课</span>' +
+        '<span class="big"><i class="pre">距离下节课还有</i>' + fmtLeft(st.left) + '</span>' +
+        (showPrev
+          ? '<span class="t3">上节 ' + clockOf(st.prev.b) + ' 下课，已过 ' + fmtLeft(st.prevLeft) + '</span>'
+          : '') +
+      '</div>';
   }
   if (bar.__html !== html) { bar.innerHTML = html; bar.__html = html; }
 }
@@ -1584,7 +1617,27 @@ function mountHeader() {
       setTimeout(function () { if (sc) sc.classList.remove('jct-jump'); }, 380);
     });
   })();
-  tap('jctView', '#viewToggle');
+  /* 周 <-> 日切换：宿主会 hidden/wrap 整套换、重建日轨道，重排瞬间「卡一下」。
+   * 点我们的图标后转发给宿主，同时给滚动区加一层淡入盖住那一帧；宿主是同步重画，
+   * 返回后立刻同步补行高，不给矮帧露出的机会。 */
+  (function () {
+    var b = h.querySelector('#jctView');
+    if (!b || b.__jctViewTap) return;
+    b.__jctViewTap = 1;
+    b.addEventListener('click', function () {
+      var sc = document.getElementById('schScroll');
+      if (sc) {
+        sc.classList.remove('jct-view');
+        void sc.offsetWidth;              /* 强制重排，让淡入能重复播放 */
+        sc.classList.add('jct-view');
+      }
+      var t = q('#viewToggle');
+      if (t) t.click();                    /* 宿主同步 renderSchedule */
+      try { fitHeadRow(); } catch (e) {}
+      try { fitSchedule(); } catch (e) {}
+      setTimeout(function () { if (sc) sc.classList.remove('jct-view'); }, 300);
+    });
+  })();
   tap('jctAi', '#wkAiBtn');
 
   /* 点左上角：周视图开周次面板（宿主原来那个），日视图开月历。
@@ -1900,6 +1953,10 @@ function watchScheduleFit() {
       /* 轨道子节点变化 = 宿主 renderWeek 重画 = 翻周/切周，播一次淡入 */
       new MutationObserver(playSwap).observe(track, { childList: true });
     }
+    /* 日视图轨道也重建，切回周视图那一下行高要立刻就位，别露矮帧。
+     * 日视图自己不用 grid 行模板，fitHeadRow 改不到它，补偿是给下一帧周视图用的。 */
+    var dtrack = document.getElementById('dayView');
+    if (dtrack) new MutationObserver(guarded).observe(dtrack, { childList: true });
     var gut = document.getElementById('wkGutter');
     if (gut) new MutationObserver(guarded).observe(gut, { attributes: true, attributeFilter: ['style'] });
   } catch (e) { /* 忽略 */ }
@@ -2704,11 +2761,38 @@ function remodelMe() {
     var t = (typeof LAST_THEME !== 'undefined' && LAST_THEME) || themeById(pickedId()) || null;
     val.textContent = t ? t.name : '默认';
   }
-  /* 新版宿主自己又加了一行「外观与背景」，只保留插件这张卡里的入口 */
-  var rows = me.querySelectorAll('.row');
-  for (var ri = 0; ri < rows.length; ri++) {
-    var rr = rows[ri];
-    if (rr.id !== 'jctMeRow' && /外观与背景/.test(rr.textContent || '')) rr.style.display = 'none';
+  hideExtraLookRows();
+}
+
+/* 2026-11-30 用户：只保留设置卡里（同步按钮上方）那一个「外观与背景」入口，
+ * 宿主新版本在同步按钮下面又加了一个，删掉。
+ * 🔴 独立成函数：切主题时 rerenderUI 只走 mountMeEntry→paintMeEntry，不跑 remodelMe，
+ *    所以要在 rerenderUI 里单独调一次，否则「刚切换会有，退出重进才隐藏」。
+ * 🔴 判据用 id 而不是 DOM 上下位置：宿主把 btnSync 搬进了 .jct-syncwrap，
+ *    compareDocumentPosition 在这种重排后会算错。插件自己的入口是 jctMeRow，
+ *    其它所有写着「外观与背景」的可见行都隐藏 —— 正好就是「删下方、留上方」。 */
+function hideExtraLookRows() {
+  var me = document.getElementById('page-me');
+  if (!me) return;
+  /* 一次性挂 observer：宿主若在切主题后异步重建「我的」页，DOM 一变就立刻再压一次。
+   * 幂等标志避免 rerenderUI 每次切主题都挂一个。 */
+  if (!window.__jctLookWatch) {
+    window.__jctLookWatch = 1;
+    try {
+      new MutationObserver(function () {
+        try { hideExtraLookRows(); } catch (e) {}
+      }).observe(me, { childList: true, subtree: true });
+    } catch (e) { /* 忽略 */ }
+  }
+  var cands = me.querySelectorAll('button, .row, a, [role="button"], div');
+  for (var i = 0; i < cands.length; i++) {
+    var el = cands[i];
+    if (el.id === 'jctMeRow') continue;              /* 插件自己那一个，永远保留 */
+    /* 只看最里面真正写着「外观与背景」的那层，祖先跳过（否则会隐藏整屏）。
+     * children<=2：jctMeRow 是「k + rowend」两层，宿主新增的入口也差不多。 */
+    if (el.children.length > 2) continue;
+    if (!/外观与背景/.test(el.textContent || '')) continue;
+    el.style.display = 'none';
   }
 }
 
@@ -3504,10 +3588,24 @@ function rerenderUI() {
   try { bootShell(); } catch (e) { /* 顶栏 + 课表重画 + 行高 */ }
   try { bootV4(); } catch (e) { /* 我的 / 生活页美化、背景 */ }
   try { mountMeEntry(); } catch (e) { /* 「我的」入口 */ }
+  /* 切主题后宿主会重建「我的」页，同步按钮下方那个多余的「外观与背景」会冒出来；
+   * 这里立刻压掉，不用等 1600ms 的 keepMe 定时器（否则「刚切换会有，退出重进才隐藏」）。 */
+  try { if (typeof hideExtraLookRows === 'function') hideExtraLookRows(); } catch (e) {}
   try { if (typeof bootFixes === 'function') bootFixes(); } catch (e) { /* 兜底 */ }
+  /* 2026-11-30 用户：切主题后「正在上」的课被显示成「已上课」，退出重进才正常。
+   * 根因：课表的 live/done 是宿主在 renderSchedule 那一刻算的，切主题走的是插件
+   * 自己的 pick()，没触发宿主重画，于是 DOM 还是旧状态。这里主动让宿主重算一次，
+   * 两个视图（周块 .live / 日卡 .st-live）都会跟着刷新。只重画课表、不动数据，
+   * 也不像点视图按钮那样把 scrollTop 归零。 */
+  try {
+    if (typeof renderSchedule === 'function' &&
+        document.documentElement.getAttribute('data-jct') === 'on') renderSchedule();
+  } catch (e) {}
   /* 宿主可能在切主题前刚重画过网格，补一刀表头行高和倒计时落点 */
   try { fitHeadRow(); } catch (e) {}
   try { fitScheduleSoon(80); } catch (e) {}
+  /* 宿主重画日视图后，过去日期的「已上课」标记要补回来（新卡是 st-todo） */
+  try { if (typeof fixDayStates === 'function') fixDayStates(); } catch (e) {}
   try { watchedNowHost(); } catch (e) {}
   try { nowTick(); } catch (e) {}
 }
