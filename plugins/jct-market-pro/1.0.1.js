@@ -1,7 +1,7 @@
 /* @name 插件中心 Pro
  * @tag 前置
  * @desc 多源插件市场：GitHub 镜像加速、更新日志、插件启停、整页详情逐级返回 */
-/* 插件中心 Pro v1.0.0　宿主 api >= 2（App 1.0.6+）
+/* 插件中心 Pro v1.0.1　宿主 api >= 2（App 1.0.6+）
  * 多源 / 更新日志 / 修正计数 / 启停 / 整页详情 / 前置依赖；外带 JCTKit 前置层。
  * 不写 App 源码；通过本插件装的插件用全局 store 落盘，卸掉 Pro 不会连带清掉。 */
 (function () {
@@ -25,28 +25,25 @@
   /* ------------------------------ 配置区 ------------------------------ */
   var CONFIG = {
     selfId: 'jct-market-pro',
-    version: '1.0.0',
+    version: '1.0.1',
     owner: 'Vesper-a11y',        // 仓库作者：只有他戴「作者」标
     pageList: 'jctmkt',          // 列表页路由名
     pageDetail: 'jctmdt',        // 详情页路由名
     kSource: 'zt.jctmkt.source', // auto | mirror | direct
     kGood: 'zt.jctmkt.good',     // 上次跑赢的源，自动模式下让它先跑
     kDisabled: 'zt.jctmkt.disabled',
+    kGone: 'zt.jctmkt.gone',    // 清单里挂着、文件却已删库的幽灵插件：记下来，别再显示
     kDev: 'zt.jctmkt.did',       // 本机设备号（首次生成，卸载插件不清）
     kMine: 'zt.jctmkt.mine',     // 这台设备装过哪些插件：删了重装不重复计
     gh: 'https://raw.githubusercontent.com/Vesper-a11y/jiangcaitong/main/',
-    // 原生市场自己用的清单地址（repo/web/app.js 的 PLUGIN_INDEX_URLS）第一条就是上面这个 raw；
-    // 它第二条是 releases/download/plugins.json，实测仓库没发过 release，404，换掉。
-    // 这里第二条改成 github.com 那层入口（302 到同一份文件），raw 域名被墙时还有另一条路可试。
-    gh2: 'https://github.com/Vesper-a11y/jiangcaitong/raw/main/',
-    // 反代只做保底，且延迟拉开：GitHub 通的时候它们压根不发，免得六条一起抢带宽，
-    // 弱网下反而谁都跑不完（这正是「原生市场能列出来、Pro 一直转圈」的典型样子）。
-    // jsDelivr 有分支缓存（可能几小时不更新），放最后。
+    // 加速镜像只有这一条（ghfast），取的就是上面那份 raw 文件，内容不会滞后。
+    // 删掉的两类源：
+    //  - jsDelivr(fastly/cdn)：按分支缓存清单，作者下架插件后还返回旧清单 —— 幽灵卡片的来源；
+    //  - github.com/.../raw：302 到同一份文件，白多一跳；
+    //  - gh-proxy：和 ghfast 取同一份文件，纯冗余，多一条就多一个会失败的请求。
+    // 延迟只在「自动」里生效：GitHub 通的时候它压根不发。
     mirrors: [
-      ['ghfast', 'https://ghfast.top/https://raw.githubusercontent.com/Vesper-a11y/jiangcaitong/main/', 1000],
-      ['gh-proxy', 'https://gh-proxy.com/https://raw.githubusercontent.com/Vesper-a11y/jiangcaitong/main/', 2000],
-      ['jsDelivr·fastly', 'https://fastly.jsdelivr.net/gh/Vesper-a11y/jiangcaitong@main/', 4000],
-      ['jsDelivr', 'https://cdn.jsdelivr.net/gh/Vesper-a11y/jiangcaitong@main/', 4000]
+      ['ghfast', 'https://ghfast.top/https://raw.githubusercontent.com/Vesper-a11y/jiangcaitong/main/', 1200]
     ],
     // 原生桥的连接超时 15s、读超时 30s，它自己取插件用的是 8s；我们原来 4s 太短，慢网会被误判成「连不上」
     timeout: 8000,
@@ -67,21 +64,18 @@
   function srcBases() {
     return srcPlan().map(function (x) { return x.base; });
   }
-  /** 当前源模式下要试的清单地址，带启动延迟。三种模式必须真的不一样：
-   *  - 自动：上次成功的那条先跑；GitHub 那两条立刻跟上，反代 1s / 2s 补位，CDN 最后
-   *  - 加速镜像：只走反代 / CDN，不碰 GitHub
-   *  - GitHub 直连：只连原生那两条，不偷偷换源 */
+  /** 当前源模式下要试的清单地址。三种模式的区别只有一处——试哪些源：
+   *  - 直连：只连 raw.githubusercontent.com，不偷偷换源
+   *  - 加速镜像：只走 ghfast 反代，不碰 GitHub
+   *  - 自动：raw 先跑，反代 1.2s 补位；上次跑赢的源提到最前面、不等延迟 */
   function srcPlan() {
     var s = curSource();
-    // 带时间戳：作者下架插件或发新版后，点一下刷新就该看到，不被 Fastly / jsDelivr 的缓存顶回来
+    // 带时间戳：作者下架插件或发新版后，点一下刷新就该看到，不被中间层缓存顶回来
     var q = 'plugins/index.json?_=' + Date.now();
-    var gh = [
-      { url: CONFIG.gh + q, base: CONFIG.gh, delay: 0, name: 'GitHub' },
-      { url: CONFIG.gh2 + q, base: CONFIG.gh2, delay: 0, name: 'GitHub·raw' }
-    ];
+    var gh = [{ url: CONFIG.gh + q, base: CONFIG.gh, delay: 0, name: 'GitHub' }];
     if (s === 'direct') return gh;
     var mir = CONFIG.mirrors.map(function (x) {
-      return { url: x[1] + q, base: x[1], delay: x[2] || 0, name: x[0] };
+      return { url: x[1] + q, base: x[1], delay: s === 'mirror' ? 0 : (x[2] || 0), name: x[0] };
     });
     if (s === 'mirror') return mir;
     var plan = gh.concat(mir);
@@ -102,10 +96,11 @@
   }
   function baseLabel(base) {
     var b = String(base || '');
-    if (/github\.com|githubusercontent/.test(b)) return 'GitHub';
+    // 先比反代：反代地址里也含 raw.githubusercontent.com，顺序反了会全报成 GitHub
     for (var i = 0; i < CONFIG.mirrors.length; i++) {
       if (b.indexOf(CONFIG.mirrors[i][1]) === 0) return CONFIG.mirrors[i][0];
     }
+    if (/github\.com|githubusercontent/.test(b)) return 'GitHub';
     return '镜像';
   }
   function srcLabel(v) {
@@ -294,6 +289,31 @@
   }
 
   /* ------------------------------ 数据层 ------------------------------ */
+  /** 幽灵插件：CDN 缓存了旧清单，条目还在、代码文件已被作者删库。
+   *  拉下来后显示「下载」，点了必然 404。按文件指纹记下来，刷新 / 重启都不再显示；
+   *  指纹带 file+sha256，作者哪天用同一 id 重新上架换了文件，会自动放行。 */
+  function goneMap() {
+    try {
+      var v = store.get(CONFIG.kGone, {});
+      return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+    } catch (e) { return {}; }
+  }
+  function ghostKey(p) {
+    return String(p.file || '') + '|' + String(p.sha256 || '');
+  }
+  function markGone(p) {
+    var g = goneMap(), k = ghostKey(p);
+    if (g[p.id] === k) return;
+    g[p.id] = k;
+    try { store.set(CONFIG.kGone, g); } catch (e) {}
+  }
+  function dropGhosts(list) {
+    var g = goneMap();
+    return (list || []).filter(function (p) {
+      return !g[p.id] || g[p.id] !== ghostKey(p);
+    });
+  }
+
   /** 拉清单：多个源并发竞速，谁先给出合法清单用谁（含 deps.json）。 */
   function loadIndex() {
     var plan = srcPlan();
@@ -304,9 +324,34 @@
       var base = hit.base;
       try { store.set(CONFIG.kGood, base); } catch (e) {}
       return loadDeps(base).then(function () {
-        return { plugins: hit.data.plugins, base: base, tried: tried };
+        return { plugins: dropGhosts(hit.data.plugins), base: base, tried: tried };
       });
     });
+  }
+
+  /** CDN 会把下架插件的旧清单缓存很久（实测 week-progress 已删库，镜像还挂着），
+   *  竞速又是谁快用谁 —— 结果就是一个「只显示下载、点了 404」的幽灵卡片。
+   *  落地后后台拿一次 raw 权威清单对账：它那边没有的条目当场剔除并记住。
+   *  raw 连不上就跳过，不挡主流程（用户当初就是因为这个才用镜像）。 */
+  function reconcileWithRaw(d, seq, onlyId) {
+    if (!d || !d.plugins || !d.plugins.length) return;
+    if (GH_ONLY.test(d.base || '')) return;   // 本来就是 raw，没必要对账
+    netOnce(CONFIG.gh + 'plugins/index.json?_=' + Date.now(), 4000).then(function (txt) {
+      var j = null;
+      if (txt) { try { j = JSON.parse(txt); } catch (e) {} }
+      if (!j || !Array.isArray(j.plugins)) return;
+      if (seq !== LIST_STATE.seq || LIST_STATE.data !== d) return;
+      var ids = {}, changed = false;
+      j.plugins.forEach(function (p) { ids[p.id] = true; });
+      var kept = d.plugins.filter(function (p) {
+        if (ids[p.id] || (onlyId && p.id !== onlyId)) return true;
+        markGone(p); changed = true; return false;
+      });
+      if (!changed) return;
+      d.plugins = kept;
+      paintList(d);
+      fixCounter();
+    }).catch(function () {});
   }
 
   /** 清单里作者写的「这次更新了什么」：1.0.8 起的标准字段 `changes`（数组或换行字符串，
@@ -1421,6 +1466,7 @@
       }
       paintList(d);
       fixCounter();
+      reconcileWithRaw(d, seq);
     }).catch(function () {
       if (seq !== LIST_STATE.seq) return;
       var sec = D.getElementById('page-' + CONFIG.pageList);
@@ -1928,6 +1974,9 @@
           H.toast('装不上：' + ((e && e.message) || e), 3200);
           b.disabled = false;
           b.textContent = old;
+          // 下载失败可能是幽灵条目（CDN 旧清单挂着、文件已删）；按 raw 复核，
+          // 确认它真的不在权威清单里就从列表剔除并记住，免得反复点反复失败。
+          reconcileWithRaw(LIST_STATE.data, LIST_STATE.seq, id);
         });
       }
     });

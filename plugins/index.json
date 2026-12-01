@@ -6,16 +6,21 @@
       "name": "插件中心 Pro",
       "tag": "前置",
       "desc": "多源插件市场：GitHub 镜像加速、更新日志、插件启停、整页详情逐级返回",
-      "ver": "1.0.0",
-      "code": 1,
-      "file": "plugins/jct-market-pro/1.0.0.js",
-      "size": 84037,
-      "sha256": "4f39c044b33d8f98f8dc8806f4c74a47e290bf5eca992c83e950e6f3492dd00f",
+      "ver": "1.0.1",
+      "code": 2,
+      "file": "plugins/jct-market-pro/1.0.1.js",
+      "size": 85641,
+      "sha256": "7da6d27e682aa0afcaa83bdcf9b98562f2f6ed823b6cf466f592b8f552402af4",
       "by": "王小明",
       "at": "2026-12-01",
       "role": "",
       "shots": [],
-      "changes": []
+      "changes": [
+        "修复：镜像清单缓存导致已下架的插件反复出现（只显示下载、点了装不上）",
+        "修复：截图预览一次滑过多张、第二张起黑屏；断图不再挤掉页码",
+        "优化：源只保留 GitHub 直连与一条加速镜像，切换更快更稳",
+        "修复：刷新后列表重复渲染、卡片高度跳一下"
+      ]
     },
     {
       "id": "jct-beautify",
