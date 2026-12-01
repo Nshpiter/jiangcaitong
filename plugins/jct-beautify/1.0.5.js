@@ -1451,7 +1451,15 @@ function paintNowBar() {
     if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
     bar = document.createElement('div');
     bar.id = NOW_ID;
-    bar.className = 'jct-now is-in';
+    /* 点「今天」时滚动区正在播 jct-jump；日视图的 #dayStrip 会被宿主整块重画，
+     * 挂件跟着重建。如果这时再叠一个 is-in，就会「先跟着日期条弹一次、重建后
+     * 又自己弹一次」。重画期间只让父级那一次动画负责，别再重播入场。 */
+    var jumping = false;
+    try {
+      var sc = document.getElementById('schScroll');
+      jumping = !!(sc && sc.classList.contains('jct-jump'));
+    } catch (e) { /* 判断不了就按正常入场 */ }
+    bar.className = 'jct-now' + (jumping ? '' : ' is-in');
     bar.addEventListener('click', nowBarClose);
     /* 只在新建这一次播入场动画；结束后清掉 class，
      * 之后每 20 秒刷内容 / 换落点都不会再闪一遍。 */
@@ -1528,6 +1536,9 @@ function startNowBar() {
   document.addEventListener('click', function (ev) {
     var t = ev.target;
     if (!t || !t.closest) return;
+    /* 我们自己的按钮会转发一次 .click() 给宿主按钮。那次合成点击会再走一遍
+     * 这个监听，多排两次 nowTick；点「今天」时就会多重建一次挂件。 */
+    if (window.__jctQuietClick) return;
     if (t.closest('#wkToday, #jctToday')) nowBarOpen();   /* 点「今天」立刻把倒计时叫回来 */
     if (t.closest('#viewToggle, #wkToday, #jctToday, .daystrip, .wk-title, .wk-btn, .ds-d, .tab, #jctTitle')) {
       setTimeout(nowTick, 120);
@@ -1586,6 +1597,16 @@ function jctWeekText(raw) {
   return String(raw || '').replace(/\s*周[一二三四五六日天]\s*$/, '').trim();
 }
 
+/* 转发点击：标记成「我们自己触发的」，schedule.js 的全局 click 监听会跳过，
+ * 避免一次点「今天」排两次 nowTick、把倒计时重建两遍。 */
+function jctQuietClick(el) {
+  if (!el) return;
+  window.__jctQuietClick = (window.__jctQuietClick || 0) + 1;
+  try { el.click(); } finally {
+    window.__jctQuietClick = Math.max(0, (window.__jctQuietClick || 1) - 1);
+  }
+}
+
 function mountHeader() {
   var page = document.getElementById('page-schedule');
   if (!page) return;
@@ -1635,13 +1656,16 @@ function mountHeader() {
     b.addEventListener('click', function () {
       var t = q('#wkToday');
       if (!t) return;
+      /* 已经在今天：不转发、不重画、不播 jct-jump。
+       * 倒计时若被收起，仍由 schedule.js 的全局点击监听叫回来。 */
+      if (jctAtToday()) return;
       var sc = document.getElementById('schScroll');
       if (sc) {
         sc.classList.remove('jct-jump');
         void sc.offsetWidth;              /* 强制重排，让淡入能重复播放 */
         sc.classList.add('jct-jump');
       }
-      t.click();                          /* 宿主同步 renderSchedule */
+      jctQuietClick(t);                   /* 宿主同步 renderSchedule，别再触发第二遍 nowTick */
       try { fitHeadRow(); } catch (e) {}  /* 同帧把表头行高追回去 */
       try { fitSchedule(); } catch (e) {}
       setTimeout(function () { if (sc) sc.classList.remove('jct-jump'); }, 380);
@@ -1669,7 +1693,7 @@ function mountHeader() {
       } catch (e) {}
       /* 优先用文档里的宿主按钮；旧 weekbar 若被换掉，q() 拿不到就不会切。 */
       var t = document.getElementById('viewToggle') || q('#viewToggle');
-      if (t) t.click();                    /* 宿主同步 renderSchedule */
+      if (t) jctQuietClick(t);             /* 宿主同步 renderSchedule */
       try { fitHeadRow(); } catch (e) {}
       try { fitSchedule(); } catch (e) {}
       setTimeout(function () { if (sc) sc.classList.remove('jct-view'); }, 300);
@@ -1747,6 +1771,30 @@ function jctCursorDay() {
     }
   } catch (e) { /* 用今天 */ }
   return jctToday();
+}
+
+/* 现在看的是不是「今天」本身：周视图看当前周，日视图看 cursor 那天。
+ * 已经在今天时，点「今天」不该再让宿主重画、也不该播跳转淡入 —— 那一下只会
+ * 把滚动位置清零并让倒计时再闪一遍。 */
+function jctAtToday() {
+  try {
+    var page = document.getElementById('page-schedule');
+    if (page && page.classList.contains('is-day')) {
+      var d = jctCursorDay();
+      try {
+        if (typeof dayAnchor === 'function' && !(typeof CFG !== 'undefined' && CFG && CFG.cursor)) {
+          d = dayAnchor() || d;
+        }
+      } catch (e) { /* 用 cursor */ }
+      return jctYmd(d) === jctYmd(jctToday());
+    }
+    /* 历史学期下按钮是「回到现在」，点它是切学期，不能跳 */
+    if (typeof ttIsNow === 'function' && !ttIsNow()) return false;
+    if (typeof currentWeek === 'function' &&
+        typeof CFG !== 'undefined' && CFG &&
+        Number(CFG.week) !== Number(currentWeek())) return false;
+    return true;
+  } catch (e) { return false; }
 }
 
 function calPaint() {
@@ -2702,6 +2750,8 @@ function remodelMe() {
         '<div class="pinfo"><span class="prow"><b>酱菜通</b></span>' +
         '<span class="pmeta">还没登录 · 在下面绑定教务</span></div>';
       g.addEventListener('click', function () {
+        var s = document.querySelector('.jct-syncwrap');
+        if (s) { s.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
         var b = document.getElementById('meUnbound');
         if (b) b.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
@@ -2767,7 +2817,12 @@ function remodelMe() {
     if (sc) {
       if (bound) sc.appendChild(bound);
       if (foot.parentNode) sc.appendChild(foot);
-      if (unbound) sc.appendChild(unbound);
+      if (unbound) {
+        /* 底部那颗「扫码登录」跟「同步教务系统」是同一个动作，
+         * 留着就是两个入口抢位置 —— 整块收掉，登录统一走上面的按钮。 */
+        unbound.style.display = 'none';
+        sc.appendChild(unbound);
+      }
     }
 
     ME_DONE = 1;
@@ -2788,11 +2843,10 @@ function remodelMe() {
   var prof = document.getElementById('rowProfile');
   meGuest(!!(prof && prof.hidden));
 
-  /* 没绑定时宿主会藏 meBound；同步按钮被搬出来了，要跟着藏，
-     不然未登录也会看到一个「同步课表」的大按钮。 */
-  var un = document.getElementById('meUnbound');
+  /* 扫码登录和同步教务系统本来就是同一件事（都走 jxOpenWebLogin），
+   * 只留「同步教务系统」这一个入口，未绑定时也显示 —— 它就是登录入口。 */
   var sw = document.querySelector('.jct-syncwrap');
-  if (sw) sw.style.display = (un && !un.hidden) ? 'none' : '';
+  if (sw) sw.style.display = '';
   var val = document.getElementById('jctMeVal');
   if (val) {
     var t = (typeof LAST_THEME !== 'undefined' && LAST_THEME) || themeById(pickedId()) || null;
@@ -2848,7 +2902,7 @@ var TIDY_TEXT = [
   ['同步教务处数据', '同步教务系统'],
   ['同步课表', '同步教务系统'],
   ['去学习通处理', '去处理'],
-  ['用喜鹊儿扫码登录', '扫码登录'],
+  ['用喜鹊儿扫码登录', '同步教务系统'],
   ['忘记密码？去教务系统重置', '忘记密码'],
   ['教务系统密码', '密码'],
   ['学习通 · 刚刚', '刚刚'],
