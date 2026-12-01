@@ -653,9 +653,13 @@ var BASE_CSS = [
   /* 左栏：只放课程信息（状态 + 课程名 + 地点）；右栏：所有时间信息，不画分隔线 */
   '.jct-now .main{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px}',
   '.jct-now .k{font-size:11px;font-weight:650;color:var(--accent);letter-spacing:.04em;white-space:nowrap}',
-  '.jct-now .r2{font-size:14px;font-weight:600;color:var(--text);overflow:hidden;',
-  '  text-overflow:ellipsis;white-space:nowrap;line-height:1.2}',
-  '.jct-now .r2 em{font-style:normal;font-weight:400;font-size:10px;color:var(--sub);margin-left:5px}',
+  /* 课程名和教室分成两段：名字最多 7 个字（JS 先截），超出补省略号；
+     教室 flex 不收缩，名字先让位。以前整行一起 ellipsis，名字一长教室就被吃掉。 */
+  '.jct-now .r2{font-size:14px;font-weight:600;color:var(--text);line-height:1.2;',
+  '  display:flex;align-items:baseline;min-width:0;overflow:hidden}',
+  '.jct-now .r2 .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.jct-now .r2 em{flex:0 0 auto;font-style:normal;font-weight:400;font-size:10px;',
+  '  color:var(--sub);margin-left:5px;white-space:nowrap}',
   '.jct-now .side{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;',
   '  justify-content:center;gap:1px;padding-left:12px}',
   '.jct-now .at{font-size:10px;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}',
@@ -1195,6 +1199,24 @@ function fmtLeft(min) {
   var h = Math.floor(n / 60), r = n % 60;
   return h + ' 小时' + (r ? ' ' + r + ' 分' : '');
 }
+/* 倒计时里的课程名只留 7 个字（标点也算一个），后面用省略号。
+ * 按 Unicode 码点切，避免 emoji / 生僻字被劈成两半。
+ * 教室不跟着截：HTML 里名字和教室分成两个节点，教室永远排在后面。 */
+var NOW_NAME_MAX = 7;
+function clipNowName(s, max) {
+  s = String(s == null ? '' : s);
+  max = max == null ? NOW_NAME_MAX : max;
+  var out = '', n = 0;
+  for (var i = 0; i < s.length; i++) {
+    if (n >= max) return out + '…';
+    var code = s.charCodeAt(i);
+    var step = (code >= 0xD800 && code <= 0xDBFF && i + 1 < s.length) ? 2 : 1;
+    out += s.substr(i, step);
+    i += step - 1;
+    n++;
+  }
+  return out;
+}
 function clockOf(min) {
   var m = ((min % 1440) + 1440) % 1440;
   return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2);
@@ -1444,7 +1466,8 @@ function paintNowBar() {
     html = '<div class="main">' +
       '<span class="k">正在上 · 第' + (st.p + 1) +
         (st.endP > st.p ? '-' + (st.endP + 1) : '') + '节</span>' +
-      '<span class="r2">' + esc(st.name) + (st.room ? '<em>' + esc(st.room) + '</em>' : '') + '</span>' +
+      '<span class="r2"><span class="nm">' + esc(clipNowName(st.name)) + '</span>' +
+        (st.room ? '<em>' + esc(st.room) + '</em>' : '') + '</span>' +
       '</div>' +
       '<div class="side">' +
         '<span class="at">' + clockOf(st.end) + ' 下课</span>' +
@@ -1458,15 +1481,19 @@ function paintNowBar() {
      * 跨午休(5→6)、晚餐(9→10) 不显示这句（也不写任何午休/晚餐字样）。 */
     var showPrev = st.prevLeft !== null && st.prevLeft <= 90 &&
       st.prev && sameRing(st.prev.p, n.p);
-    /* 课间/课前：右栏大字明确写「距离下节课还有 XX」，格式与上课时的「还剩 XX」同一套 */
+    /* 课间/课前：右栏大字明确写倒计时，格式与上课时的「还剩 XX」同一套。
+     * 1 小时以内（含正好 1 小时）说「距离上课还剩」，更长的空档才说
+     * 「距离下节课还有」—— 临近上课时用「上课」更直接。 */
+    var preTxt = st.left <= 60 ? '距离上课还剩' : '距离下节课还有';
     html = '<div class="main">' +
       '<span class="k">课间</span>' +
-      '<span class="r2">' + (n.c.name ? esc(n.c.name) : '下一节') +
+      '<span class="r2"><span class="nm">' +
+        (n.c.name ? esc(clipNowName(n.c.name)) : '下一节') + '</span>' +
         (n.c.room ? '<em>' + esc(n.c.room) + '</em>' : '') + '</span>' +
       '</div>' +
       '<div class="side">' +
         '<span class="at">' + clockOf(n.a) + ' 上课</span>' +
-        '<span class="big"><i class="pre">距离下节课还有</i>' + fmtLeft(st.left) + '</span>' +
+        '<span class="big"><i class="pre">' + preTxt + '</i>' + fmtLeft(st.left) + '</span>' +
         (showPrev
           ? '<span class="t3">上节 ' + clockOf(st.prev.b) + ' 下课，已过 ' + fmtLeft(st.prevLeft) + '</span>'
           : '') +
