@@ -579,6 +579,11 @@ var BASE_CSS = [
   /* 周次弹层里的「看校历 / 学期设置 / 导出日历」统一高度 */
   '.sheetbtns.wrap3 .btn{height:44px!important;min-height:44px!important;padding:0 8px!important;' +
     'display:inline-flex;align-items:center;justify-content:center;line-height:1.1;box-sizing:border-box}',
+  /* 住理生活三颗按钮等高：主按钮的辉光/字重不该把「扫码录入」撑高 */
+  '.zl-acts .btn{height:44px!important;min-height:44px!important;max-height:44px!important;' +
+    'padding:0 4px!important;line-height:1.1;box-sizing:border-box;' +
+    'display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}',
+  '.zl-acts .btn.primary{box-shadow:none}',
   /* 单节格：只留课名，居中排；不再塞教室/老师，避免 64px 高里压成一团 */
   '.g-block.one{justify-content:center;align-items:center;text-align:center;padding:4px 3px}',
   '.g-block.one .bn{text-align:center;font-size:9.5px;line-height:1.2;-webkit-line-clamp:3}',
@@ -2814,6 +2819,15 @@ function remodelMe() {
     var sc = me.querySelector('.scroll');
     var unbound = document.getElementById('meUnbound');
     var bound = document.getElementById('meBound');
+    /* 行都搬进设置卡后，宿主原来那几张 .card 成了空壳，还占着 9px 卡间距。
+     * 留着就会把同步按钮和「桌面小组件」撑开一大截 —— 收掉。 */
+    if (bound) {
+      var leftovers = bound.querySelectorAll(':scope > .card');
+      for (var ci = 0; ci < leftovers.length; ci++) {
+        var c = leftovers[ci];
+        if (!c.querySelector('.row, h2, .btn')) c.style.display = 'none';
+      }
+    }
     if (sc) {
       if (bound) sc.appendChild(bound);
       if (foot.parentNode) sc.appendChild(foot);
@@ -3332,13 +3346,13 @@ var V4_CSS = [
   '#jctMeGroup .row{border-bottom:.5px solid var(--line);min-height:48px}',
   '#jctMeGroup .row:last-child{border-bottom:0}',
   '#jctGuest{margin-bottom:0}',
-  '.jct-syncwrap{margin:16px 0 2px}',
+  '.jct-syncwrap{margin:16px 0 20px}',
   '.jct-sync{width:100%!important;min-height:50px;border-radius:14px!important;',
   '  background:var(--accent)!important;color:var(--accent-ink)!important;font-weight:600;border:0!important;',
   '  justify-content:center!important;gap:8px}',
   '.jct-sync .k{font-size:14px!important;font-weight:600;color:inherit!important}',
   '.jct-sync .rowend,.jct-sync .rowico{display:none!important}',
-  '.jct-mefoot{display:flex;justify-content:center;gap:14px;margin:18px 0 2px}',
+  '.jct-mefoot{display:flex;justify-content:center;gap:14px;margin:12px 0 2px}',
   '.jct-mefoot .row{border:0;padding:6px 4px;width:auto;min-height:0;flex:0 0 auto}',
   '.jct-mefoot .rowend{display:none}',
   '#meUnbound{margin-top:10px}',
@@ -3514,8 +3528,22 @@ function startDayStateFix() {
  *   · 登录过期时**别再弹那张「需要重新扫码」的卡片**（每次同步都要重登，
  *     弹出来纯属多一步）—— 直接打开内置网页扫码，卡片顺手收掉。 */
 var SYNC_TAP_AT = 0;
+var SYNC_BUSY = 0;
+var SYNC_BUSY_AT = 0;
+
+/* 点同步 → 跳扫码那一下先写「同步中...」；回来后由 visibilitychange 复原。
+ * 宿主自己的「登录成功」黑条照常弹，不重复做。 */
+function setSyncBusy(on) {
+  SYNC_BUSY = on ? 1 : 0;
+  SYNC_BUSY_AT = on ? Date.now() : 0;
+  var b = document.getElementById('btnSync');
+  if (!b) return;
+  var k = b.querySelector('.k') || b;
+  k.textContent = on ? '同步中...' : '同步教务系统';
+}
 
 function fixSyncLabel() {
+  if (SYNC_BUSY) return;
   var b = document.getElementById('btnSync');
   if (!b) return;
   var k = b.querySelector('.k') || b;
@@ -3538,6 +3566,7 @@ function startSyncRelogin() {
       if (typeof jxOpenWebLogin === 'function') {
         ev.preventDefault();
         ev.stopPropagation();               // 连 doSync 一起拦掉，零等待
+        setSyncBusy(true);
         jxOpenWebLogin();
         return;
       }
@@ -3546,10 +3575,24 @@ function startSyncRelogin() {
       if (b) {
         ev.preventDefault();
         ev.stopPropagation();
+        setSyncBusy(true);
         b.click();
       }
     } catch (e) { /* 拦不住就交给宿主原流程 */ }
   }, true);
+
+  /* 从扫码页回来：宿主自己的「登录成功」黑条照常弹，这里只把按钮文案复原。
+   * 宿主的 jxWebLoginPending 要等它读完教务数据才清，回来那一刻往往还没好，
+   * 所以轮询等它落下再复原（最多 ~12 秒），别把「同步中」提前抹掉。 */
+  document.addEventListener('visibilitychange', function () {
+    if (!SYNC_BUSY || document.visibilityState !== 'visible') return;
+    var tries = 0;
+    var timer = setInterval(function () {
+      var busy = false;
+      try { busy = !!jxWebLoginPending; } catch (e) { /* 老宿主没这变量 */ }
+      if (++tries > 20 || !busy) { clearInterval(timer); setSyncBusy(false); }
+    }, 600);
+  });
 
   /* 其他入口（成绩/考试页刷新）触发的 reauthCard 仍按老办法收掉并跳转 */
   var card = document.getElementById('reauthCard');
