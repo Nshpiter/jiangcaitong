@@ -61,18 +61,21 @@ setTimeout(()=>{
     if(setPanel){
       const cardText=setPanel.textContent;
       ok(cardText.indexOf('DeepSeek')>=0, '面板显示服务商 DeepSeek');
-      ok(cardText.indexOf('https://api.deepseek.com')>=0, '面板显示 DeepSeek 服务地址');
-      ok(cardText.indexOf('deepseek-flash')>=0, '面板显示默认模型 deepseek-flash（V4.1 Flash）');
-      ok(cardText.indexOf('deepseek-chat')>=0, '面板保留旧版模型兼容项');
-      ok(document.body.textContent.indexOf('app.local')<0, '面板不出现本地网址 app.local');
+      const urlInput=document.getElementById('aiSetUrlInput');
+      ok(!!urlInput && urlInput.value.indexOf('https://api.deepseek.com')>=0, '面板显示 DeepSeek 接口地址：'+(urlInput&&urlInput.value));
+      const modelInput=document.getElementById('aiSetModel');
+      ok(!!modelInput && modelInput.value==='deepseek-flash', '面板显示默认模型 deepseek-flash（实际 '+(modelInput&&modelInput.value)+'）');
+      ok(cardText.indexOf('app.local')<0, '面板不出现本地网址 app.local');
       ok(!!document.getElementById('aiSetTest'), '面板有「测试」按钮');
       ok(!!document.getElementById('aiSetClear'), '面板有「清除」按钮');
       // 2026-11-28 反馈：设置改成独立界面 + 头部按钮不再共用 .ai-set 类名
       ok(!!document.getElementById('aiSettingsRoot'), '设置是独立全屏界面');
       ok(!!document.querySelector('.ai-setbtn'), '头部设置按钮用独立类名（不再误触）');
-      const pick=document.getElementById('aiModelPick');
-      ok(!!pick && pick.querySelectorAll('.ai-model-opt').length===2, '模型有两个可选按钮');
-      ok(!!pick && pick.querySelector('.ai-model-opt.on') && pick.querySelector('.ai-model-opt.on').getAttribute('data-model')==='deepseek-flash', '默认选中 deepseek-flash');
+      const menu=document.getElementById('aiProvMenu');
+      ok(!!menu && menu.querySelectorAll('.ai-menu-opt').length===4, '下拉有四个预置服务商选项');
+      const seg=document.getElementById('aiEffortSeg');
+      ok(!!seg && seg.querySelectorAll('button[data-v]').length===3, '思考程度有关闭/低/高三档');
+      ok(!document.getElementById('aiVisionSw'), '识别图片开关已去掉');
     }
     console.log('\n汇总：通过 '+pass+'，失败 '+fail);
     process.exit(fail?1:0);

@@ -458,6 +458,18 @@ public class AutoJob extends JobService {
                 fresh == 1 ? "学习通新增 1 项" : ("学习通新增 " + fresh + " 项"),
                 body, "exams");
         }
+
+        // 🔴 2026-12-01：签到单独弹一条（用户「通知和后台提醒也要做一下」）。
+        // 窗口只有十几分钟，塞进「新增 N 项」里等于没提醒。
+        // signNew 由网页那边判（同一场只报一次，见 bgSignLive），这里只管响。
+        if (o.optInt("signNew", 0) > 0) {
+            String sc = o.optString("signCourse", "");
+            String left = o.optString("signLeft", "");
+            String body = (sc.isEmpty() ? "有签到正在进行" : sc)
+                    + (left.isEmpty() ? "" : " · " + left);
+            Notify.show(this, "sign", Notify.ID_SIGN,
+                    "有签到正在进行", body + "，点开去签", "sign");
+        }
     }
 
     /** 积分任务这一轮的结果。 */

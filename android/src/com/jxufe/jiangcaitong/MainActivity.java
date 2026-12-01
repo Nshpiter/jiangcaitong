@@ -3,6 +3,7 @@ package com.jxufe.jiangcaitong;
 import android.annotation.SuppressLint;
 import android.Manifest;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -23,6 +24,8 @@ import android.app.Activity;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * 酱菜通 · 唯一的一个界面。
@@ -44,7 +47,7 @@ public class MainActivity extends Activity {
      *    2026-11-23 起这个数字由打包脚本（sync_version）自动改写，
      *    不用再手工跟着改；但**不能删掉这段字符串**（正则找不到会判构建失败）。
      */
-    public static final String UA_TAG = " JiangCaiTong/1.0.6";
+    public static final String UA_TAG = " JiangCaiTong/1.0.8";
 
     private WebView web;
 
@@ -80,6 +83,33 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
 
+        // 崩溃留痕（2026-11-30，#7）：原生异常先把堆栈写进 files/crash.txt，
+        // 再交回系统默认处理（该闪退还是闪退，不吞异常）。用户下次打开 App，
+        // 在「关于 → 复制诊断信息」里能把这段带走。只存本机，不上传。
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    java.io.StringWriter sw = new java.io.StringWriter();
+                    java.io.PrintWriter pw = new java.io.PrintWriter(sw);
+                    pw.println(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                            java.util.Locale.US).format(new java.util.Date()));
+                    pw.println("thread=" + t.getName());
+                    e.printStackTrace(pw);
+                    pw.flush();
+                    String s = sw.toString();
+                    if (s.length() > 6000) s = s.substring(0, 6000);
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(
+                            new java.io.File(getFilesDir(), "crash.txt"));
+                    try { out.write(s.getBytes("UTF-8")); } finally { out.close(); }
+                } catch (Throwable ignored) {
+                    // 写不进去也不能拦住系统默认的崩溃流程
+                }
+                if (prev != null) prev.uncaughtException(t, e);
+            }
+        });
+
         // 先把能确定是垃圾的清掉（旧安装包、残留的半截文件、cache 目录）。
         // 🔴 必须在下面 `new WebView` **之前** —— 运行中的 WebView 被抽掉缓存
         //    目录可能读到半截文件；启动时它还没起来，随便删。
@@ -111,8 +141,34 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(false);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // 🔴 2026-11-29：页面全在 assets 里，缓存只会让「装了新包还是旧界面」。
+        //    这里彻底不走缓存，配合 shouldInterceptRequest 的 no-store 响应头，
+        //    换包后一定跑新 JS。
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setUserAgentString(s.getUserAgentString() + UA_TAG);
+
+        // 版本号变了就再清一次 WebView 缓存。LOAD_NO_CACHE 管得住正常加载，
+        // 但 Code Cache / 旧磁盘缓存偶尔还会被复用；换版本时清一次最稳。
+        //
+        // 🔴 2026-11-30：光看 versionCode 不够 —— 测试期同一个 1.0.7/12 反复出包，
+        //    版本号没变、页面资源却换了，手机上就一直是上一版的 index/app.js，
+        //    表现是「明明改了，界面一点没动」。所以把「这个包是哪次装上的」
+        //    （lastUpdateTime）也记一笔，重装过就清缓存。
+        int appVer = 0;
+        long appUpd = 0;
+        try {
+            appVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception ignored) { }
+        try {
+            appUpd = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+        } catch (Exception ignored) { }
+        try {
+            SharedPreferences sp = getSharedPreferences("jct_web", MODE_PRIVATE);
+            if (sp.getInt("ver", -1) != appVer || sp.getLong("upd", 0L) != appUpd) {
+                web.clearCache(true);
+                sp.edit().putInt("ver", appVer).putLong("upd", appUpd).apply();
+            }
+        } catch (Exception ignored) { }
 
         // 页面全在 assets 里，用不着访问手机上的文件。
         // 关掉能减少「万一页面被注入，借 file:// 读本地文件」这条路。
@@ -149,7 +205,17 @@ public class MainActivity extends Activity {
                 if (path == null || path.equals("/")) path = "/index.html";
                 try {
                     InputStream in = getAssets().open("web" + path);
-                    return new WebResourceResponse(mimeOf(path), charsetOf(path), in);
+                    WebResourceResponse res =
+                            new WebResourceResponse(mimeOf(path), charsetOf(path), in);
+                    // 2026-11-29：以前没写缓存头，WebView 可能把旧 app.js 留在
+                    // 磁盘/Code Cache 里 —— 装上新包还是旧界面（1.0.6-beta 真机
+                    // 就是这样）。资源都在包里，禁掉缓存没有代价。
+                    Map<String, String> h = new HashMap<>();
+                    h.put("Cache-Control", "no-store, no-cache, must-revalidate");
+                    h.put("Pragma", "no-cache");
+                    h.put("Expires", "0");
+                    res.setResponseHeaders(h);
+                    return res;
                 } catch (IOException e) {
                     // 缺文件就回 404，别让 WebView 去真网络上找 app.local（会挂很久）
                     return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
@@ -187,8 +253,12 @@ public class MainActivity extends Activity {
         // 碰一碰（0.52.0 v10）：这个编号是**碰卡**碰来的，还是别人递进来的一条链接。
         // 两者要做的事不一样 —— 见 fromTag 的说明。
         boolean fromTag = fromTag(getIntent());
-        StringBuilder url = new StringBuilder("https://app.local/index.html");
-        boolean hasQ = false;
+        // 入口也带版本号：index.html 本身不能被旧缓存顶掉。
+        // 末尾那截是「这次安装的时间」：同一个 versionCode 重新出包时它也会变，
+        // 缓存键跟着变，页面资源不会再拿上一版。
+        StringBuilder url = new StringBuilder("https://app.local/index.html?v=")
+                .append(appVer).append('-').append(appUpd);
+        boolean hasQ = true;
         if (!page.isEmpty()) {
             url.append("?p=").append(page);
             hasQ = true;

@@ -38,6 +38,12 @@ WEB = MOBILE / "web"
 BUILD = HERE / "build"
 DIST = HERE / "dist"
 
+# 随包内置的第三方安装包（2026-11-30）。目录里的 .apk 原样进 assets/bundled/。
+# 🔴 源文件**不进仓库**（见 .gitignore）：那是别人家的程序，十几 MB，
+#    公开仓库不该带。没有这个目录就跳过 —— 公开仓库照样能打包，只是
+#    插件会显示「这个包没带安装文件」。
+BUNDLED_SRC = HERE / "bundled"
+
 # Android SDK / JDK 的位置。本机放在工作区的 _lab/out/sdk 下，**不随仓库分发**。
 # 🔴 这里以前写的是本机绝对路径（带用户目录的那种）。公开仓库里带着用户名
 #    既没意义（别人用不了这个路径），也没必要露。现在按「环境变量 → 仓库相对位置」找。
@@ -95,8 +101,8 @@ CNB_APK_NAME = "酱菜通.apk"
 #    现在 sync_version() 会在打包前把这两处按这里的值重写（见那个函数的注释）。
 # CI（.github/workflows/release.yml）用环境变量从 tag 注入版本；本地打包用写死的值。
 # 🔴 versionCode 公式 = 主*10000 + 次*100 + 修订（tag v1.2.3 → 10203）。
-VERSION_NAME = os.environ.get("JCT_VERSION_NAME", "1.0.6")
-VERSION_CODE = int(os.environ.get("JCT_VERSION_CODE", "8"))
+VERSION_NAME = os.environ.get("JCT_VERSION_NAME", "1.0.8")
+VERSION_CODE = int(os.environ.get("JCT_VERSION_CODE", "15"))
 PKG = "com.jxufe.jiangcaitong"
 
 # 2026-11-01：`--debug` 让 APK 带 debuggable=true（aapt2 的 --debug-mode）。
@@ -606,6 +612,44 @@ def stage_assets(beta=False):
         if not (dst / need).exists():
             raise SystemExit("assets/web 里缺 %s" % need)
 
+    # 🔴 2026-11-29：1.0.6-beta 打了个「假新包」—— app.js 还是旧的（没有
+    #    view.replace），builtin_plugins.js 是空对象，真机上插件从没生效。
+    #    原因不是 stage_assets，而是打之前那两份源文件就没更新；这里加一道
+    #    硬校验：包里的静态资源和 web/ 必须一致，整页接口和预装插件必须在。
+    for name in ("app.css", "native.js", "jxufe_native.js", "ai.js", "builtin_plugins.js"):
+        a = WEB / name
+        b = dst / name
+        if a.exists() and (not b.exists() or a.read_bytes() != b.read_bytes()):
+            raise SystemExit("assets/web/%s 和 web/%s 不一致（打包用了旧文件）" % (name, name))
+    if "view.replace" not in js or "PLG_VIEW_SLOT" not in js:
+        raise SystemExit("app.js 里没有整页接管接口（view.replace / PLG_VIEW_SLOT）")
+
+
+def stage_bundled():
+    """把 android/bundled/ 下的第三方安装包搬进 assets/bundled/（2026-11-30）。
+
+    Java 侧 Bundled.ITEMS 按 `bundled/<文件>` 去读，名字必须对得上；
+    这里只校验「表里要的那个文件在不在」，不在就直接说出来 —— 否则打出来的包
+    装上去点卡片只会显示「缺文件」，而构建日志里一句提示都没有。
+
+    🔴 原样复制，不改一个字节：那是别人签过名的包，动一下签名就废了。
+    """
+    dst = BUILD / "assets" / "bundled"
+    if dst.exists():
+        shutil.rmtree(dst)
+    if not BUNDLED_SRC.is_dir():
+        print("  没有 android/bundled/，内置安装包跳过（千恋万花已改为内置面板，不再依赖它）")
+        return
+    files = sorted(f for f in BUNDLED_SRC.iterdir()
+                   if f.is_file() and f.suffix.lower() == ".apk")
+    if not files:
+        print("  android/bundled/ 里没有 .apk，内置安装包跳过")
+        return
+    dst.mkdir(parents=True)
+    for f in files:
+        shutil.copy2(f, dst / f.name)
+        print("  内置 %s（%.1f MB）" % (f.name, f.stat().st_size / 1048576.0))
+
 
 def compile_res(beta=False):
     gen = BUILD / "gen"
@@ -747,6 +791,17 @@ def verify(apk: Path):
     # 关键内容在不在（装完打不开往往就是少了个 assets 文件）
     with zipfile.ZipFile(apk) as z:
         names = z.namelist()
+        # 内置安装包（2026-11-30）：源目录里有，包里就必须有，且字节数对得上。
+        # 🔴 少了任何一份的表现是「装完点卡片显示缺文件」，而打包过程一切正常 ——
+        #    这类静默失败最难查，所以在门口拦死。
+        if BUNDLED_SRC.is_dir():
+            for f in sorted(BUNDLED_SRC.glob("*.apk")):
+                n = "assets/bundled/" + f.name
+                if n not in names:
+                    raise SystemExit("APK 里缺内置安装包：%s" % n)
+                if z.getinfo(n).file_size != f.stat().st_size:
+                    raise SystemExit("内置安装包字节数对不上：%s" % n)
+            print("  内置安装包齐全（assets/bundled/*.apk）")
     need = ["classes.dex", "AndroidManifest.xml",
             "assets/web/index.html", "assets/web/app.js",
             "assets/web/native.js", "assets/web/app.css"]
@@ -827,6 +882,7 @@ def main():
 
         print("\n1/6 收网页资源")
         stage_assets(beta)
+        stage_bundled()
         print("2/6 编译资源（aapt2）")
         apk, gen = compile_res(beta)
         print("3/6 编译 Java")

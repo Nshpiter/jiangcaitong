@@ -26,18 +26,38 @@
 (function () {
   'use strict';
 
-  var KEY_SETTING = 'zt.aikey';        // 密钥（本机）
-  var KEY_MODEL = 'zt.aimodel';        // 选中的模型（本机）
+  var KEY_PROVS = 'zt.aiprov';         // 服务商列表（本机，各带自己的密钥）
+  var KEY_CUR = 'zt.aiprov.cur';       // 当前用哪一家
   var KEY_HISTORY = 'zt.aichat';       // 对话记录（本机，最多 40 条）
-  var API_URL = 'https://api.deepseek.com/chat/completions';
-  // 2026-11-28：用户指出 deepseek-chat 是老模型，要用 V4.1 Flash。
-  // 官方 API 名就是 deepseek-flash（V4.1 Flash，2026-09 上线）；
-  // deepseek-chat 留作旧版兼容选项，默认走新的。
-  var MODELS = [
-    { id: 'deepseek-flash', label: 'V4.1 Flash · deepseek-flash（推荐）' },
-    { id: 'deepseek-chat', label: '旧版 Chat · deepseek-chat（兼容）' }
+  // 旧版只支持一家：这两个键搬进上面那份列表，搬完就删。
+  var KEY_OLD_KEY = 'zt.aikey';
+  var KEY_OLD_MODEL = 'zt.aimodel';
+
+  /* ---- 服务商（2026-11-30 用户：「学习助手可以改成添加多个平台的 api」）----
+   *
+   * 全是 **OpenAI 兼容**端点：请求体一样（messages + tools + tool_choice），
+   * 换一家只换 url / key / model 三样。所以这里存的是一张表，不是硬编码常量。
+   *
+   * 🔴 预置里的模型名**只是起手值**，服务商会改型号；界面上模型可以自己填，
+   *    填错不报「不支持的配置」，直接由服务商返回错误，原样呈现给用户。
+   * 🔴 密钥只在本机 localStorage，按服务商分开存 —— 切一家不会把上一家的抹掉。
+   * `url` 存基础域名（如 https://api.deepseek.com），发请求时由 fullUrl() 补上
+   *  /chat/completions；老版本存的完整端点也能直接认。
+   */
+  var PRESETS = [
+    { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com',
+      models: ['deepseek-flash', 'deepseek-chat'], model: 'deepseek-flash',
+      site: 'https://platform.deepseek.com/api_keys' },
+    { id: 'qwen', name: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      models: ['qwen-plus', 'qwen-turbo'], model: 'qwen-plus',
+      site: 'https://bailian.console.aliyun.com/?apiKey=1' },
+    { id: 'openai', name: 'OpenAI', url: 'https://api.openai.com/v1',
+      models: ['gpt-4o-mini', 'gpt-4.1-mini'], model: 'gpt-4o-mini',
+      site: 'https://platform.openai.com/api-keys' },
+    { id: 'custom', name: '自定义', url: '', models: [], model: '', site: '' }
   ];
-  var DEFAULT_MODEL = 'deepseek-flash';
+  var EFFORTS = ['off', 'low', 'high'];
+  var DEFAULT_MODEL = PRESETS[0].model;
   var MAX_HISTORY = 40;
 
   /* ---- 工具清单（模型可见的 schema）----------------------------------
@@ -120,6 +140,23 @@
         name: 'get_exams',
         description: '查考试安排。返回日期、时间、科目、考场。',
         parameters: { type: 'object', properties: {} }
+      }
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'get_homework',
+        description: '查学习通的作业、随堂练习、课程考试待办。用户问「这周要交的作业」' +
+          '「还有什么没交」「XX课有作业吗」都调这个，不要说没有接口。' +
+          '返回课程、标题、截止时间和剩余时间；默认只列没交的（含已过点未交），' +
+          '数据来自 App 已扫好的缓存。要按周筛选时，用返回的截止日期自己挑。',
+        parameters: {
+          type: 'object',
+          properties: {
+            course: { type: 'string', description: '可选。只看某一门课，填课程名或其中一部分；不填就是全部。' },
+            include_done: { type: 'boolean', description: '可选。用户明确要看「已完成的」才填 true，默认只列没交的。' }
+          }
+        }
       }
     },
     {
@@ -267,6 +304,7 @@
     open_page: { risk: false, label: '打开页面' },
     get_grades: { risk: false, label: '查成绩' },
     get_exams: { risk: false, label: '查考试' },
+    get_homework: { risk: false, label: '查作业' },
     sync_school: { risk: true, label: '同步教务' },
     submit_signin: { risk: true, label: '提交签到' }
   };
@@ -318,31 +356,121 @@
   }
 
   /* ------------------------------------------------------------------ 存储 */
-  function getKey() {
-    try { return (window.localStorage.getItem(KEY_SETTING) || '').trim(); } catch (e) { return ''; }
-  }
-  function setKey(v) {
+  /* ---- 服务商表 ------------------------------------------------------
+   * 存的是数组：`[{id,name,url,key,model,models:[…],site}]`。
+   * 🔴 一定要数组不是对象：顺序就是「备用」的顺序（见 request 里的降级）。
+   */
+  function readProvs() {
     try {
-      v = String(v || '').trim();
-      if (v) window.localStorage.setItem(KEY_SETTING, v);
-      else window.localStorage.removeItem(KEY_SETTING);
+      var a = JSON.parse(window.localStorage.getItem(KEY_PROVS) || '[]');
+      if (Array.isArray(a)) {
+        // 🔴 「自定义」允许地址还空着（用户先选它、再填地址）：不能因为 url 为空
+        //    就把它过滤掉 —— 否则刚选完就被丢出表，curProv 落回 DeepSeek。
+        return a.filter(function (p) { return p && p.id && (p.url || p.id === 'custom'); })
+          .map(function (p) {
+            if (EFFORTS.indexOf(p.effort) < 0) p.effort = 'low';
+            return p;
+          });
+      }
+    } catch (e) { /* 坏了就当没有，下面重建 */ }
+    return [];
+  }
+  function writeProvs(a) {
+    try { window.localStorage.setItem(KEY_PROVS, JSON.stringify(a)); } catch (e) {}
+  }
+  function presetOf(id) {
+    for (var i = 0; i < PRESETS.length; i++) if (PRESETS[i].id === id) return PRESETS[i];
+    return null;
+  }
+  /** 基础域名 → 完整端点。已带 /chat/completions 的老数据原样保留。 */
+  function fullUrl(p) {
+    var u = String((p && p.url) || '').trim();
+    if (!u) return '';
+    if (/\/chat\/completions\/?$/i.test(u)) return u;
+    return u.replace(/\/+$/, '') + '/chat/completions';
+  }
+  function provFromPreset(p) {
+    return { id: p.id, name: p.name, url: p.url, key: '', model: p.model,
+      models: p.models.slice(), site: p.site, effort: 'low' };
+  }
+  /** 服务商列表；第一次用（或数据坏了）就建一家 DeepSeek，并把旧版单密钥搬进来。 */
+  function provs() {
+    var a = readProvs();
+    if (a.length) return a;
+    var p = provFromPreset(PRESETS[0]);
+    try {
+      p.key = (window.localStorage.getItem(KEY_OLD_KEY) || '').trim();
+      var om = (window.localStorage.getItem(KEY_OLD_MODEL) || '').trim();
+      if (om) p.model = om;
+    } catch (e) {}
+    a = [p];
+    writeProvs(a);
+    try {
+      window.localStorage.removeItem(KEY_OLD_KEY);
+      window.localStorage.removeItem(KEY_OLD_MODEL);
+    } catch (e) {}
+    return a;
+  }
+  function curId() {
+    try { return (window.localStorage.getItem(KEY_CUR) || '').trim(); } catch (e) { return ''; }
+  }
+  function setCurId(id) {
+    try {
+      if (id) window.localStorage.setItem(KEY_CUR, id);
+      else window.localStorage.removeItem(KEY_CUR);
     } catch (e) {}
   }
-  function getModel() {
-    try {
-      var v = (window.localStorage.getItem(KEY_MODEL) || '').trim();
-      return validModel(v) ? v : DEFAULT_MODEL;
-    } catch (e) { return DEFAULT_MODEL; }
+  function curProv() {
+    var a = provs(), id = curId();
+    for (var i = 0; i < a.length; i++) if (a[i].id === id) return a[i];
+    // 没选过 / 选的那家被删了：落到第一家，并把选择定下来（否则每次都要重算）。
+    if (a[0].id !== id) setCurId(a[0].id);
+    return a[0];
   }
+  /** 改「当前这家」的几个字段。只想动一家时都用它，别整表重写。 */
+  function patchProv(id, kv) {
+    var a = provs();
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id !== id) continue;
+      for (var k in kv) if (Object.prototype.hasOwnProperty.call(kv, k)) a[i][k] = kv[k];
+      writeProvs(a);
+      return a[i];
+    }
+    return null;
+  }
+  /** 确保某个预置服务商在表里（没有就建一家，带上它自己的默认模型 / 地址）。 */
+  function ensurePreset(pid) {
+    var a = provs();
+    for (var i = 0; i < a.length; i++) if (a[i].id === pid) return a[i];
+    var pre = presetOf(pid);
+    if (!pre) return null;
+    var p = provFromPreset(pre);
+    a.push(p); writeProvs(a);
+    return p;
+  }
+  function addProv(name, url) {
+    var a = provs();
+    var id = 'p' + Date.now().toString(36);
+    var p = { id: id, name: name || '自定义', url: url || '', key: '', model: '',
+      models: [], site: '', effort: 'low' };
+    a.push(p);
+    writeProvs(a);
+    setCurId(id);
+    return p;
+  }
+  function delProv(id) {
+    var a = provs().filter(function (p) { return p.id !== id; });
+    if (!a.length) return false;
+    writeProvs(a);
+    setCurId(a[0].id);
+    return true;
+  }
+  function getKey() { return String(curProv().key || '').trim(); }
+  function setKey(v) { patchProv(curProv().id, { key: String(v || '').trim() }); }
+  function getModel() { return String(curProv().model || DEFAULT_MODEL).trim() || DEFAULT_MODEL; }
   function setModel(v) {
-    try {
-      if (validModel(v)) window.localStorage.setItem(KEY_MODEL, v);
-      else window.localStorage.removeItem(KEY_MODEL);
-    } catch (e) {}
-  }
-  function validModel(v) {
-    for (var i = 0; i < MODELS.length; i++) if (MODELS[i].id === v) return true;
-    return false;
+    v = String(v || '').trim();
+    if (v) patchProv(curProv().id, { model: v });
   }
   function loadHistory() {
     try {
@@ -671,6 +799,7 @@
       '8. 开热水、开饮水机、签到、同步会真的出水或扣费：先说「现在开吗」，确认后再调工具。\n' +
       '9. 不写账号、学号等任何登录信息。\n' +
       '10. 说「打开XX」「跳到XX」就调 open_page；问成绩、考试就查；' +
+      '问作业、要交什么、随堂练习就调 get_homework，别说没有接口；' +
       '快递取件、淘宝/菜鸟/拼多多身份码也算一页，说了哪个 App 就把那个填进 name，别说打不开；' +
       '问网费、宽带、网什么时候到期也调 get_electricity，别说查不了；说关水、停饮水机就直接关。\n' +
       '11. 老师通知这类消息，先说结论（例如「周五那节挪到周六」）。日期拿不准就一句话问清，别逐条分析。' +
@@ -690,6 +819,9 @@
       '不要用 update_course 再改一遍同一门课，也不要说「改好了」。\n' +
       '17. 「把 X 改回周五」这种退回去的话：update_course 填 name 加 day（周五）就够了，' +
       '周次填他说的那一周，别再补一条同名课。\n' +
+      '18. 说课必须带时间（用户明确要求）：工具给的是「第 6-7 节 14:00-15:35」，' +
+      '就照着说「第 6-7 节，14:00 到 15:35」，连教室一起。工具里带了钟点就说，' +
+      '别说「只有节次、查不到钟点」。\n' +
       (nudge ? (nudge + '\n') : '') + ctxText()
     }].concat(apiMessages());
     return request({ model: getModel(), messages: messages, tools: TOOLS, tool_choice: 'auto' })
@@ -761,19 +893,41 @@
     if (!window.NativeApi || typeof window.NativeApi.handle !== 'function') {
       return Promise.reject(new Error('当前版本不支持'));
     }
-    var key = getKey();
-    return window.NativeApi.handle('/api/ai/chat', {
-      url: API_URL, key: key, payload: payload
-    }).then(function (r) {
-      if (!r || !r.ok) {
-        var m = (r && r.error) || '请求失败';
-        throw new Error(m);
+    // 「一个请求」= 一个服务商 + 它自己的 url / key / model。
+    // 当前这家失败了（网络不通、被限流、余额没了）就按列表顺序试下一家 ——
+    // 列表顺序就是用户看到的顺序，所以「备用」怎么排是他自己定的。
+    var list = provs(), cur = curProv();
+    var order = [cur].concat(list.filter(function (p) {
+      return p.id !== cur.id && String(p.key || '').trim();
+    }));
+    var i = 0, lastErr = null;
+    function one() {
+      if (i >= order.length) return Promise.reject(lastErr || new Error('请求失败'));
+      var p = order[i++];
+      if (!String(p.key || '').trim()) {
+        lastErr = lastErr || new Error('请先填写服务密钥');
+        return one();
       }
-      var j = r.data;
-      if (!j || typeof j !== 'object') throw new Error('服务返回异常');
-      if (j.error) throw new Error(j.error.message || '请求失败');
-      return j;
-    });
+      var body = {};
+      for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
+      // 模型名按**这家**的来：payload 里那个只是调用方的默认值。
+      if (p.model) body.model = p.model;
+      if (p.effort && p.effort !== 'off') body.reasoning_effort = p.effort;
+      return window.NativeApi.handle('/api/ai/chat', {
+        url: fullUrl(p), key: String(p.key).trim(), payload: body
+      }).then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || '请求失败');
+        var j = r.data;
+        if (!j || typeof j !== 'object') throw new Error('服务返回异常');
+        if (j.error) throw new Error(j.error.message || '请求失败');
+        if (i > 1) note(p.name + ' 接替了上一次失败的服务');
+        return j;
+      }).catch(function (e) {
+        lastErr = e || new Error('请求失败');
+        return one();
+      });
+    }
+    return one();
   }
 
   /* ------------------------------------------------------------ 界面 */
@@ -834,6 +988,13 @@
         '</div>' +
         '<div class="ai-privacy">对话和查询结果会发给你在设置里填的 AI 服务，请只问校园学习相关问题。</div>' +
         '<div class="ai-msgs" id="aiMsgs"></div>' +
+        // 快捷问句（2026-11-30，#1）：最常问的三句做成胶囊，点一下直接发，
+        // 不用打字。工具都是现成的，这里只是把「输入」这一步省掉。
+        '<div class="ai-quick" id="aiQuick">' +
+          '<button type="button" class="ai-quick-opt">今天有什么课</button>' +
+          '<button type="button" class="ai-quick-opt">电费还剩多少</button>' +
+          '<button type="button" class="ai-quick-opt">这周要交的作业</button>' +
+        '</div>' +
         '<div class="ai-input">' +
           '<input type="text" id="aiInput" placeholder="问点什么…" autocomplete="off">' +
           '<button type="button" class="ai-send" id="aiSend">发送</button>' +
@@ -848,9 +1009,6 @@
     setRoot.id = 'aiSettingsRoot';
     setRoot.className = 'ai-root ai-settings-root';
     setRoot.hidden = true;
-    var modelBtns = MODELS.map(function (m) {
-      return '<button type="button" class="ai-model-opt" data-model="' + m.id + '">' + m.label + '</button>';
-    }).join('');
     setRoot.innerHTML =
       '<div class="ai-mask" id="aiSetMask"></div>' +
       '<div class="ai-sheet ai-set-sheet">' +
@@ -860,25 +1018,38 @@
           '<span class="ai-set-head-sp"></span>' +
         '</div>' +
         '<div class="ai-set-body" id="aiSet">' +
-          '<p class="ai-set-note">填好密钥就能用。密钥只保存在这台手机，对话内容会发给下面这家服务商。<button type="button" class="ai-set-inline" id="aiSetLink">怎么获取密钥</button></p>' +
+          '<p class="ai-set-note">填好密钥就能用。密钥只保存在这台手机；对话内容发给下面选中的这家。' +
+            '<button type="button" class="ai-set-inline" id="aiSetLink">如何获取 API 密钥</button></p>' +
           '<div class="ai-set-fld">' +
             '<div class="ai-set-lb">服务商</div>' +
-            '<div class="ai-set-ro">DeepSeek</div>' +
+            '<div class="ai-select" id="aiProvSelect" role="button" aria-haspopup="listbox">' +
+              '<span id="aiProvName"></span><span class="ai-select-chev">⌄</span>' +
+            '</div>' +
+            '<div class="ai-select-menu" id="aiProvMenu" hidden></div>' +
           '</div>' +
           '<div class="ai-set-fld">' +
-            '<div class="ai-set-lb">服务地址</div>' +
-            '<button type="button" class="ai-set-ro ai-set-url" id="aiSetUrl">' + API_URL.replace('/chat/completions', '') + '</button>' +
+            '<div class="ai-set-lb">接口地址 <span class="ai-set-hint">OpenAI 兼容</span></div>' +
+            '<input type="text" class="ai-set-input" id="aiSetUrlInput" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">' +
           '</div>' +
           '<div class="ai-set-fld">' +
-            '<div class="ai-set-lb">密钥 <span class="ai-set-hint">只发给上面这家</span></div>' +
+            '<div class="ai-set-lb">API 密钥 <span class="ai-set-hint">只发给所选的服务商</span></div>' +
             '<input type="password" class="ai-set-input" id="aiSetInput" placeholder="粘贴申请到的密钥" autocomplete="off">' +
           '</div>' +
           '<div class="ai-set-fld">' +
-            '<div class="ai-set-lb">模型</div>' +
-            '<div class="ai-model-pick" id="aiModelPick">' + modelBtns + '</div>' +
+            '<div class="ai-set-lb">模型 <span class="ai-set-hint">从接口获取列表</span></div>' +
+            '<input type="text" class="ai-set-input" id="aiSetModel" placeholder="模型名" autocomplete="off" spellcheck="false">' +
+          '</div>' +
+          '<div class="ai-set-fld">' +
+            '<div class="ai-set-lb">思考程度</div>' +
+            '<div class="ai-seg" id="aiEffortSeg">' +
+              '<button type="button" data-v="off">关闭</button>' +
+              '<button type="button" data-v="low">低</button>' +
+              '<button type="button" data-v="high">高</button>' +
+            '</div>' +
           '</div>' +
           '<div class="ai-set-btns">' +
-            '<button type="button" id="aiSetClear">清除密钥</button>' +
+            '<button type="button" class="ai-danger" id="aiSetClear">清除</button>' +
+            '<span class="ai-sp"></span>' +
             '<button type="button" id="aiSetTest">测试</button>' +
             '<button type="button" class="on" id="aiSetSave">保存</button>' +
           '</div>' +
@@ -901,19 +1072,42 @@
       clear();
       note('对话已清空。');
     });
-    // 模型按钮：点一下选中并存本机
-    var opts = setRoot.querySelectorAll('.ai-model-opt');
-    for (var i = 0; i < opts.length; i++) {
-      opts[i].addEventListener('click', function () {
-        setModel(this.getAttribute('data-model'));
-        paintModelPick();
-      });
-    }
-    document.getElementById('aiSetUrl').addEventListener('click', function () {
-      copyText(API_URL.replace('/chat/completions', ''), '服务地址已复制');
+    // 服务商下拉：点行展开 / 收起；点选项切到那家（切之前先把当前页填的存回去，
+    // 否则「改完地址直接点另一家」会把刚改的地址丢掉）。
+    document.getElementById('aiProvSelect').addEventListener('click', function (e) {
+      e.stopPropagation();
+      var menu = document.getElementById('aiProvMenu');
+      if (menu) menu.hidden = !menu.hidden;
+    });
+    document.getElementById('aiProvMenu').addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('.ai-menu-opt') : null;
+      if (!b) return;
+      var id = b.getAttribute('data-prov');
+      if (!id) return;
+      if (id !== curProv().id) {
+        applyForm();
+        var p = ensurePreset(id) || addProv('自定义', '');
+        setCurId(p.id);
+      }
+      closeMenu();
+      fillForm();
+    });
+    // 点下拉外面就收起。
+    document.addEventListener('click', function (e) {
+      var menu = document.getElementById('aiProvMenu');
+      if (!menu || menu.hidden) return;
+      var sel = document.getElementById('aiProvSelect');
+      if (!(sel && sel.contains(e.target)) && !menu.contains(e.target)) closeMenu();
+    });
+    // 思考程度：关闭 / 低 / 高，选完随保存一起落。
+    document.getElementById('aiEffortSeg').addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('button[data-v]') : null;
+      if (!b) return;
+      paintEffort(b.getAttribute('data-v'));
     });
     document.getElementById('aiSetLink').addEventListener('click', function () {
-      var url = 'https://platform.deepseek.com/api_keys';
+      var url = String(curProv().site || '');
+      if (!url) { note('这家没有预置申请地址，请到服务商官网申请。'); return; }
       var ok = (window.NativeApi && typeof window.NativeApi.openUrl === 'function')
         ? window.NativeApi.openUrl(url) : false;
       if (!ok) copyText(url, '网址已复制，请用浏览器打开');
@@ -922,7 +1116,15 @@
     document.getElementById('aiInput').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') send();
     });
-    paintModelPick();  // 建好 DOM 就画一次默认选中态，别等到打开设置页才亮
+    // 快捷问句：和手打走同一条路（没密钥先去设置，忙时不重复发）。
+    document.getElementById('aiQuick').addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('.ai-quick-opt') : null;
+      if (!b || busy) return;
+      if (!getKey()) { openSettings(); return; }
+      chat(String(b.textContent || '').trim()).catch(function () {});
+    });
+    paintSelect();
+    fillForm();       // 建好 DOM 就把默认那家的信息摆上，别等打开设置页才亮
   }
 
   function send() {
@@ -960,63 +1162,146 @@
         '<div class="ai-bub ai-bot">' + esc(plain(m.content)) + '</div></div>';
     }).join('') + (busy ? '<div class="ai-row bot"><div class="ai-av bot">✦</div>' +
       '<div class="ai-bub ai-bot ai-typing">（正在查询…）</div></div>' : '');
-    msgs.scrollTop = msgs.scrollHeight;
+    // 滚到底：先按当前高度滚一次，再等一帧 / 短延时补滚 —— 气泡换行和字体
+    // 定稿后 scrollHeight 才是最终值，早取会差一截，最后一条就被底栏压住。
+    var stickBottom = function () {
+      if (!msgs) return;
+      msgs.scrollTop = msgs.scrollHeight;
+    };
+    stickBottom();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(stickBottom);
+    setTimeout(stickBottom, 120);
   }
 
   /** 独立设置页（2026-11-28）：跟对话弹层平级的一整屏，不再叠在对话框上。 */
   function openSettings() {
     var root = document.getElementById('aiSettingsRoot');
     if (!root) return;
-    var inp = document.getElementById('aiSetInput');
-    if (inp) inp.value = getKey();
-    paintModelPick();
+    paintSelect();
+    fillForm();
     root.hidden = false;
+    var inp = document.getElementById('aiSetInput');
     if (inp) setTimeout(function () { inp.focus(); }, 30);
   }
   function closeSettings() {
+    closeMenu();
     var root = document.getElementById('aiSettingsRoot');
     if (root) root.hidden = true;
   }
-  /** 模型选项高亮当前选中项。 */
-  function paintModelPick() {
-    var cur = getModel();
-    var opts = (document.getElementById('aiSettingsRoot') || document).querySelectorAll('.ai-model-opt');
-    for (var i = 0; i < opts.length; i++) {
-      if (opts[i].getAttribute('data-model') === cur) opts[i].className = 'ai-model-opt on';
-      else opts[i].className = 'ai-model-opt';
-    }
+  function closeMenu() {
+    var menu = document.getElementById('aiProvMenu');
+    if (menu) menu.hidden = true;
   }
-  function saveSettings() {
+
+  /** 下拉里的选项：预置四家 + 老版本留下来的其它服务商。 */
+  function menuOptions() {
+    var opts = PRESETS.map(function (p) { return { id: p.id, name: p.name }; });
+    provs().forEach(function (p) {
+      if (presetOf(p.id)) return;
+      opts.push({ id: p.id, name: p.name || '自定义' });
+    });
+    return opts;
+  }
+
+  /** 下拉行 + 浮层。当前这家名字写在行上，浮层里带 ✓。 */
+  function paintSelect() {
+    var cur = curProv();
+    var nameEl = document.getElementById('aiProvName');
+    if (nameEl) nameEl.textContent = cur.name || '自定义';
+    var menu = document.getElementById('aiProvMenu');
+    if (!menu) return;
+    menu.innerHTML = menuOptions().map(function (o) {
+      var on = o.id === cur.id;
+      return '<button type="button" class="ai-menu-opt' + (on ? ' on' : '') +
+        '" data-prov="' + esc(o.id) + '">' + esc(o.name) +
+        (on ? '<span class="ai-menu-check">✓</span>' : '') + '</button>';
+    }).join('');
+  }
+
+  /** 基础域名展示：老数据存的完整端点，去掉结尾的 /chat/completions。 */
+  function baseOf(u) {
+    return String(u || '').replace(/\/chat\/completions\/?$/i, '');
+  }
+
+  /** 把「当前这家」的信息摆进表单。 */
+  function fillForm() {
+    var p = curProv();
+    var urlIn = document.getElementById('aiSetUrlInput');
+    if (urlIn) urlIn.value = baseOf(p.url);
     var inp = document.getElementById('aiSetInput');
-    var v = inp ? String(inp.value || '').trim() : '';
-    setKey(v);
+    if (inp) inp.value = String(p.key || '');
+    var mIn = document.getElementById('aiSetModel');
+    if (mIn) mIn.value = String(p.model || '');
+    paintEffort(p.effort || 'low');
+    paintSelect();
+  }
+
+  /** 思考程度分段高亮。 */
+  function paintEffort(v) {
+    var seg = document.getElementById('aiEffortSeg');
+    if (!seg) return;
+    Array.prototype.forEach.call(seg.querySelectorAll('button[data-v]'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-v') === v);
+    });
+  }
+
+  /** 表单 → 当前这家。切服务商 / 保存 / 测试之前都先过一遍，别丢用户刚改的字。 */
+  function applyForm() {
+    var p = curProv();
+    var kv = {};
+    var urlIn = document.getElementById('aiSetUrlInput');
+    var u = urlIn ? String(urlIn.value || '').trim() : '';
+    if (u) kv.url = u;
+    var inp = document.getElementById('aiSetInput');
+    kv.key = inp ? String(inp.value || '').trim() : '';
+    var mIn = document.getElementById('aiSetModel');
+    kv.model = mIn ? String(mIn.value || '').trim() : '';
+    var seg = document.querySelector('#aiEffortSeg button.on');
+    if (seg) kv.effort = seg.getAttribute('data-v');
+    return patchProv(p.id, kv);
+  }
+
+  function saveSettings() {
+    var r = applyForm();
+    paintSelect();
+    var ok = r && String(r.key || '').trim() && String(r.url || '').trim();
     closeSettings();
-    note(v ? '已保存到这台手机。' : '已清空。');
+    note(ok ? '已保存到这台手机。' : '地址或密钥还空着，填完再保存一次。');
   }
   function clearSettings() {
     var inp = document.getElementById('aiSetInput');
     if (inp) inp.value = '';
     setKey('');
-    note('已清除本机密钥。');
+    paintSelect();
+    note('已清除这家的密钥。');
   }
-  /** 测试：发一条最短的问题验证密钥能不能用，结果就写在面板里。 */
+  /** 测试：只测**当前这家**（不降级）—— 用户想验的就是这一家的地址和密钥。 */
   function testSettings() {
     var inp = document.getElementById('aiSetInput');
     var v = inp ? String(inp.value || '').trim() : '';
     if (!v) { note('先填密钥再测试。'); return; }
-    setKey(v);
-    note('正在连接…');
-    request({
-      model: getModel(),
+    var r = applyForm();
+    if (r && !String(r.url || '').trim()) { note('服务地址还空着。'); return; }
+    var p = curProv();
+    note('正在连接 ' + p.name + '…');
+    var payload = {
+      model: String(p.model || DEFAULT_MODEL),
       messages: [{ role: 'user', content: '回复一个字：好' }],
-      max_tokens: 8,
-      tools: TOOLS
-    }).then(function (j) {
-      var txt = (j && j.choices && j.choices[0] && j.choices[0].message &&
+      max_tokens: 8
+    };
+    // 直接打这一家，不走 request() 的降级 —— 否则「第一家挂了」会被备用盖住，
+    // 用户以为刚填的那家是好的。
+    window.NativeApi.handle('/api/ai/chat', {
+      url: fullUrl(p), key: v, payload: payload
+    }).then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.error) || '请求失败');
+      var j = res.data;
+      if (!j || j.error) throw new Error((j && j.error && j.error.message) || '请求失败');
+      var txt = (j.choices && j.choices[0] && j.choices[0].message &&
         j.choices[0].message.content) || '';
       note('连上了，可以用。（' + String(txt).replace(/\s+/g, ' ').trim().slice(0, 12) + '）');
     }).catch(function (e) {
-      note('连不上：' + ((e && e.message) || '请检查密钥') );
+      note('连不上：' + ((e && e.message) || '请检查地址和密钥'));
     });
   }
   /** 面板内轻声提示，不弹系统框。 */
@@ -1110,6 +1395,15 @@
     registerTools: registerTools,
     setContext: setContext,
     getKey: getKey,
-    setKey: setKey
+    setKey: setKey,
+    // 多服务商（2026-11-30）：给判据和「换一家」留的入口。
+    providers: provs,
+    curProvider: curProv,
+    addProvider: addProv,
+    delProvider: delProv,
+    useProvider: setCurId,
+    getModel: getModel,
+    setModel: setModel,
+    request: request
   };
 })();

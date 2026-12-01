@@ -681,6 +681,7 @@ body::after {
   font-size: 10px; font-style: normal; color: var(--text); opacity: .72;
   letter-spacing: 0; font-variant-numeric: tabular-nums; line-height: 1.05;
 }
+
 /* 缝上的名字：午休 / 晚餐（2026-11-23）。只有这两段给名字，其余小课间不写 ——
    写满了左栏会变成一列字，反而看不出「哪一段是分界」。 */
 .g-break {
@@ -2522,6 +2523,26 @@ body::after {
   margin: 0 0 10px; padding: 10px 12px; border-radius: 8px;
   background: var(--line); font-size: 12px; line-height: 1.55; color: var(--sub);
 }
+/* 2026-12-01：「我的插件」那一块 + 作者的「这次更新了什么」。
+ * 🔴 更新说明用中性灰底小字，不做成强调条 —— 它只是信息，不是警告。 */
+.plg-mine { margin: 0 0 6px; }
+.plg-mine-hd { display: flex; align-items: baseline; gap: 8px; margin: 4px 2px 8px; }
+.plg-mine-hd b { font-size: 14px; color: var(--text); }
+.plg-mine-hd i { font-style: normal; font-size: 11px; color: var(--sub); }
+.plg-shop-hd { margin-top: 18px; }
+.plg-chg {
+  margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
+  background: var(--line); font-size: 12px; line-height: 1.55; color: var(--text);
+}
+.plg-chg b { display: block; margin-bottom: 3px; font-size: 11px; font-weight: 600; color: var(--sub); }
+.plg-chg i { display: block; font-style: normal; opacity: .85; }
+.plg-det-chg {
+  margin: 0 0 16px; padding: 10px 12px; border-radius: 10px;
+  background: var(--line); font-size: 13px; line-height: 1.6;
+}
+.plg-det-chg b { display: block; margin-bottom: 4px; font-size: 12px; color: var(--sub); }
+.plg-det-chg ul { margin: 0; padding-left: 16px; }
+.plg-det-chg li { margin: 2px 0; color: var(--text); }
 /* 2026-11-29：样例截图。卡片上只露第一张，详情里横着滑看全部。
  * 🔴 详情里的图**按高度定尺寸**，不按宽度。投稿截图是 780×1688（比例 2.16），
  *    以前 width:78% + max-height:320 + contain 会把 780px 宽的图压成 148×320，
@@ -2891,6 +2912,7 @@ body::after {
   animation: fade .16s ease;
 }
 .toast[hidden] { display: none; }
+
 
 .spin {
   width: 15px; height: 15px; border-radius: 50%;
@@ -4545,6 +4567,23 @@ body::after {
   display: flex; align-items: center; gap: 7px;
   margin: 0 4px 8px; font-size: 12px; color: var(--sub);
 }
+/* 2026-12-01：查签到的进度条。只在「查签到」那一段出现，
+   补作业 / 考试那一段这一页不显示（用户明确要的口径）。 */
+.sg-prog {
+  margin: 0 4px 10px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+}
+.sg-prog-t { display: flex; align-items: baseline; gap: 8px; margin-bottom: 7px; }
+.sg-prog-t b { font-size: 12px; font-weight: 600; color: var(--text); flex: 0 0 auto; }
+.sg-prog-t span {
+  flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--sub);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right;
+}
+.sg-prog-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.sg-prog-bar i {
+  display: block; height: 100%; border-radius: 2px;
+  background: var(--accent); transition: width .4s ease;
+}
 .sg-live { padding: 13px 16px 15px; }
 .sg-live-hd {
   display: flex; align-items: center; gap: 6px;
@@ -4582,15 +4621,82 @@ body::after {
 .sg-hd { display: flex; align-items: baseline; gap: 8px; padding-bottom: 1px; }
 .sg-hd b { font-size: 13px; font-weight: 600; color: var(--text); }
 .sg-hd i { font-size: 11px; font-style: normal; color: var(--sub); }
-/* 手动重查：这一页数据最讲究「现在」，得留一个人能按的出口。
-   🔴 不做成 .btn：它是一次补充，不是这一页的主任务。 */
-.sg-refresh {
-  display: block; width: 100%; margin: 0 0 6px; padding: 10px 0;
-  background: none; border: 0; font-family: inherit;
-  font-size: 13px; color: var(--accent); cursor: pointer;
+/* 顶部一行：扫码入口占满左边，右边一颗小刷新（2026-12-01）。
+   🔴 下拉那一套（整页下拽 / 顶上圆盘）删了 —— 看不见的交互等于没有。
+      刷新就是一颗看得见、点得着的按钮；查签到时它自己转。 */
+.sg-toprow { display: flex; align-items: stretch; gap: 8px; margin: 0 0 10px; }
+.sg-scanentry {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  flex: 1 1 auto; min-width: 0; margin: 0; padding: 13px 14px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: var(--card); color: var(--text);
+  font-family: inherit; font-size: 14px; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.sg-refresh:active { opacity: .6; }
+.sg-scanentry svg { width: 20px; height: 20px; flex: 0 0 auto; color: var(--accent); }
+.sg-scanentry:active { opacity: .7; }
+
+/* 右边那颗刷新：一个圆按钮，转起来就是正在查签到。 */
+.sg-rebtn {
+  flex: 0 0 auto; width: 46px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--card); color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  padding: 0;
+}
+.sg-rebtn svg { width: 20px; height: 20px; }
+.sg-rebtn:active { opacity: .6; }
+.sg-rebtn.on { color: var(--sub); cursor: default; }
+.sg-rebtn.on svg { animation: sgSpin .8s linear infinite; }
+@keyframes sgSpin { to { transform: rotate(360deg); } }
+
+/* 「最近的签到」头部当收起开关：整行可点，右边一只箭头。 */
+.sg-fold {
+  width: 100%; margin: 0; padding: 0 0 1px; border: 0; background: transparent;
+  font-family: inherit; text-align: left; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.sg-fold .sg-chev {
+  width: 16px; height: 16px; margin-left: auto; align-self: center;
+  color: var(--sub); transition: transform .18s ease; transform: rotate(-90deg);
+}
+.sg-fold .sg-chev.on { transform: rotate(0deg); }
+.sg-fold:active { opacity: .6; }
+
+/* 签到结果条：成了浅灰底，没成换成淡红文字。
+   🔴 不上红块 —— 红块在这页像「整页出错」，其实只是一场没签上。 */
+.sg-msg {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 10px; padding: 10px 14px; border-radius: 14px;
+  background: var(--accent-soft); color: var(--text);
+  font-size: 13px; line-height: 1.5;
+}
+.sg-msg.bad { background: var(--danger-soft, rgba(215, 0, 21, .08)); color: var(--danger); }
+.sg-msgbtn {
+  margin-left: auto; flex: 0 0 auto; border: 0; background: none;
+  color: var(--accent); font-family: inherit; font-size: 13px;
+  padding: 2px 0; cursor: pointer;
+}
+
+/* 二维码那一支：扫 / 粘 / 签，三步都在这块里完成。 */
+.sg-panel { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.sg-tip { margin: 8px 0; font-size: 12px; line-height: 1.55; color: var(--sub); }
+.sg-btns { display: flex; gap: 10px; margin: 0 0 10px; }
+.sg-btns .btn { flex: 1; }
+.sg-f { display: block; margin: 0 0 10px; min-width: 0; }
+.sg-f span { display: block; margin-bottom: 5px; font-size: 12px; color: var(--sub); }
+.sg-in {
+  width: 100%; box-sizing: border-box; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--card-2, var(--card)); color: var(--text);
+  font-family: inherit; font-size: 15px; -webkit-appearance: none;
+}
+.sg-in:focus { outline: none; border-color: var(--accent); }
+
+.sg-foot {
+  margin: 0 0 18px; padding: 0 6px;
+  font-size: 11px; line-height: 1.6; color: var(--sub); text-align: center;
+}
 @media (prefers-reduced-motion: reduce) { .sg-dot { animation: none; } }
 
 .cx-signcard { padding: 8px 16px; margin: 0 0 10px; }
@@ -6552,7 +6658,7 @@ body.life-sorting .lifew.swapping {
   padding: 8px 14px; font-size: 11px; line-height: 1.5; color: var(--sub);
   background: var(--card); border-bottom: 1px solid var(--line);
 }
-.ai-msgs { flex: 1 1 auto; overflow-y: auto; padding: 14px; -webkit-overflow-scrolling: touch; }
+.ai-msgs { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px; -webkit-overflow-scrolling: touch; }
 .ai-empty { text-align: center; color: var(--sub); font-size: 13px; line-height: 1.8; padding-top: 40px; }
 /* U105：微信 / QQ 那种气泡 —— 按内容宽度收缩，不再占满一整行的长条。 */
 .ai-row { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 12px; }
@@ -6572,7 +6678,22 @@ body.life-sorting .lifew.swapping {
 .ai-me { background: var(--accent); color: var(--primary-ink); border-bottom-right-radius: 4px; }
 .ai-bot { background: var(--card); color: var(--text); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .ai-typing { opacity: .6; }
+/* 快捷问句（2026-11-30，#1）：输入框上方一排胶囊，横向可滑，不换行。 */
+.ai-quick {
+  flex: 0 0 auto;
+  display: flex; gap: 8px; overflow-x: auto;
+  padding: 8px 12px 0;
+  -webkit-overflow-scrolling: touch;
+}
+.ai-quick::-webkit-scrollbar { display: none; }
+.ai-quick-opt {
+  flex: 0 0 auto; height: 30px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 15px; background: var(--card);
+  color: var(--sub); font: inherit; font-size: 12px; white-space: nowrap;
+}
+.ai-quick-opt:active { background: var(--accent-soft); color: var(--accent); }
 .ai-input {
+  flex: 0 0 auto;
   display: flex; gap: 8px; align-items: center;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line); background: var(--card);
@@ -6618,12 +6739,6 @@ body.life-sorting .lifew.swapping {
 .ai-set-fld { margin-bottom: 12px; }
 .ai-set-lb { font-size: 12px; color: var(--text); margin-bottom: 5px; }
 .ai-set-hint { color: var(--sub); font-size: 11px; }
-.ai-set-ro {
-  width: 100%; min-height: 40px; padding: 10px 12px; box-sizing: border-box;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--card);
-  color: var(--text); font: inherit; font-size: 13px; text-align: left; word-break: break-all;
-}
-.ai-set-url { color: var(--sub); }
 .ai-set-input {
   width: 100%; height: 40px; padding: 0 12px; box-sizing: border-box;
   border: 1px solid var(--line); border-radius: 10px;
@@ -6642,11 +6757,41 @@ body.life-sorting .lifew.swapping {
   background: none; color: var(--sub); font: inherit; font-size: 13px;
 }
 .ai-set-clear-chat:active { opacity: .7; }
-/* 模型二选一：V4.1 Flash（默认）/ 旧版。选中态用主题色描边，跟其它选中控件一致。 */
-.ai-model-pick { display: flex; flex-direction: column; gap: 8px; }
-.ai-model-opt {
-  width: 100%; min-height: 40px; padding: 8px 12px; box-sizing: border-box;
+/* ---- 服务商下拉（2026-11-30 照参考图）----------------------------------
+   一行选中态 + 点开展开的浮层，当前项带 ✓。浮层挂在字段内部，绝对定位。 */
+.ai-set-fld { position: relative; }
+.ai-select {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; min-height: 44px; padding: 0 12px; box-sizing: border-box;
   border: 1px solid var(--line); border-radius: 10px; background: var(--card);
-  color: var(--text); font: inherit; font-size: 13px; text-align: left;
+  color: var(--text); font: inherit; font-size: 14px;
 }
-.ai-model-opt.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ai-select-chev { color: var(--sub); font-size: 13px; }
+.ai-select-menu {
+  position: absolute; left: 0; right: 0; margin-top: 6px; z-index: 5;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+  box-shadow: 0 6px 18px rgba(0,0,0,.12); overflow: hidden;
+}
+.ai-menu-opt {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; min-height: 44px; padding: 0 12px; box-sizing: border-box;
+  border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left;
+}
+.ai-menu-opt.on { background: var(--accent-soft); font-weight: 600; }
+.ai-menu-check { color: var(--accent); }
+
+/* 思考程度：关闭 / 低 / 高 分段选择 */
+.ai-seg {
+  display: flex; gap: 6px; padding: 4px; border-radius: 10px; background: var(--line);
+}
+.ai-seg button {
+  flex: 1; height: 36px; border: 0; border-radius: 8px; background: none;
+  color: var(--sub); font: inherit; font-size: 13px;
+}
+.ai-seg button.on { background: var(--card); color: var(--text); font-weight: 600; }
+
+/* 底部按钮：清除在左（红），测试 / 保存在右；spacer 把它们推开。 */
+.ai-set-btns .ai-sp { flex: 1 1 auto; }
+.ai-set-btns button { flex: 0 0 auto; min-width: 76px; }
+.ai-set-btns .ai-danger { color: var(--exam, #c8405a); background: none; }
+

@@ -51,7 +51,12 @@ w.eval(fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8') + '\n' + [
   '  pluginLoadIndex: pluginLoadIndex,',
   '  pluginInstalled: pluginInstalled,',
   '  pluginShots: pluginShots,',
+  '  pluginUpdates: pluginUpdates,',
+  '  pluginNewer: pluginNewer,',
   '  openPluginMarket: openPluginMarket,',
+  '  pluginPaintList: pluginPaintList,',
+  '  pluginChanges: pluginChanges,',
+  '  openPluginDetail: openPluginDetail,',
   '  store: store, KEY: KEY',
   '};'
 ].join('\n'));
@@ -134,6 +139,66 @@ const entry = (id, extra) => Object.assign({
   ok(!shots.some((u) => u.indexOf('evil.example') >= 0), '外链截图一个都没留');
   ok(A.PLG.index.plugins[0].shots.length === 1, '清单里的 shots 透传进 market 数据');
   ok(!!w.document.querySelector('#plgList .plg-shot img'), '卡片上露出第一张截图');
+
+  // ---------------- ⑤ 未安装的不算「可更新」（B1 回归） ----------------
+  A.store.set(A.KEY.plugins, { q0: { ver: '1.0.0', code: 1 } });
+  A.PLG.index = { plugins: [
+    entry('q0', { code: 1 }),
+    entry('q1', { code: 1 })
+  ] };
+  ok(A.pluginUpdates() === 0, '已装同版本 + 未装插件：可更新数为 0（未装不计入）');
+  A.PLG.index.plugins[0] = entry('q0', { code: 2 });
+  ok(A.pluginUpdates() === 1, '只有已装且更高版本的算可更新：' + A.pluginUpdates());
+  ok(A.pluginNewer(A.PLG.index.plugins[1], null) === false, '未安装的条目 pluginNewer 返回 false');
+
+  // ---------------- ⑥ 「我的插件」/ 不联网也能删 / 更新介绍 ----------------
+  // 带换行、带「-」前缀的写法都要能读成一条条，空行和超长的要掐掉。
+  const chg = A.pluginChanges('- 新增导出\n\n• 修了崩溃提醒\n* 第三条\n第四条\n第五条');
+  ok(chg.length === 4, '更新说明最多 4 条：' + chg.length);
+  ok(chg[0] === '新增导出' && chg[1] === '修了崩溃提醒', '前缀符号和空行都清掉：' + chg.join('|'));
+  ok(A.pluginChanges('').length === 0 && A.pluginChanges(null).length === 0, '作者没写更新说明就是空数组');
+
+  A.store.set(A.KEY.plugins, {
+    q1: { ver: '1.0.0', code: 1, name: 'Q1', desc: '本机存着的说明', changes: ['装的时候存的更新说明'] }
+  });
+  NET[INDEX_URL] = JSON.stringify({ v: 1, plugins: [entry('q1', { changes: ['新增导出', '修了崩溃提醒'] })] });
+  A.PLG.index = null;
+  A.openPluginMarket();
+  await wait(300);
+  const mine = w.document.querySelector('#plgList .plg-mine');
+  ok(!!mine, '市场顶部有「我的插件」这一块');
+  ok(/我的插件/.test(mine ? mine.textContent : ''), '标题写着「我的插件」');
+  ok(!!w.document.querySelector('#plgList .plg-mine [data-plg="q1"][data-act="rm"]'),
+    '「我的插件」里每个装着的有删除按钮');
+  ok(/新增导出/.test(mine ? mine.textContent : ''), '「我的插件」卡片上写着作者写的这次更新');
+
+  // 详情里也要有「这次更新了什么」
+  $('sheetMask').hidden = true;
+  A.openPluginDetail('q1');
+  await wait(60);
+  ok(/这次更新了什么/.test($('sheetBody').textContent), '详情里有「这次更新了什么」');
+  ok(/新增导出/.test($('sheetBody').textContent), '详情里列出新增内容');
+  $('sheetMask').hidden = true;
+
+  // 断网：清单读不到，只剩本机记录 —— 照样要能看见、能删
+  delete NET[INDEX_URL];
+  A.PLG.index = null;
+  await A.pluginPaintList(true);
+  ok(!!w.document.querySelector('#plgList .plg-mine [data-plg="q1"][data-act="rm"]'),
+    '断网时「我的插件」仍在，删除按钮还在');
+  ok(/装的时候存的更新说明/.test(w.document.querySelector('#plgList .plg-mine').textContent),
+    '断网时用本机存下来的更新说明');
+  ok(!/还没装插件/.test(w.document.getElementById('plgList').textContent), '装着的不算空');
+
+  // ---------------- ⑦ 「我的插件」不等 GitHub：进页面立刻可见 ----------------
+  // 上一段把网断了（NET 里没有清单地址）。这时重画市场，
+  // **同步**那一刻（还没 await 网络）「我的插件」就必须已经画出来。
+  const p0 = A.pluginPaintList(true);
+  const mineNow = w.document.querySelector('#plgList .plg-mine');
+  ok(!!mineNow, '还没连 GitHub，「我的插件」已经画出来了（不等网络）');
+  ok(!!w.document.querySelector('#plgList .plg-mine [data-plg="q1"][data-act="rm"]'),
+    '这一刻删除按钮就能点');
+  await p0;
 
   console.log('\n汇总：通过 ' + pass + '，失败 ' + fail);
   process.exit(fail ? 1 : 0);

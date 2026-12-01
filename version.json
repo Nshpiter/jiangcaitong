@@ -1,15 +1,17 @@
 {
-  "versionName": "1.0.6",
-  "versionCode": 8,
-  "downloadUrl": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.6/jiangcaitong-1.0.6.apk",
-  "downloadUrlCn": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.6/jiangcaitong-1.0.6.apk",
+  "versionName": "1.0.8",
+  "versionCode": 15,
+  "downloadUrl": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.8/jiangcaitong-1.0.8.apk",
+  "downloadUrlCn": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.8/jiangcaitong-1.0.8.apk",
   "downloadUrls": [
-    "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.6/jiangcaitong-1.0.6.apk",
-    "https://github.com/Vesper-a11y/jiangcaitong/releases/download/v1.0.6/jiangcaitong-1.0.6.apk"
+    "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.8/jiangcaitong-1.0.8.apk",
+    "https://github.com/Vesper-a11y/jiangcaitong/releases/download/v1.0.8/jiangcaitong-1.0.8.apk"
   ],
   "changelog": [
-    "插件详情里的截图能看清了：按屏幕高度铺满，横着滑，下面写着「第几张 / 共几张」",
-    "插件文件不再限制大小，主题图大一点的插件也能装上",
-    "「去更新」会先看两个下载地址哪个快，从快的那个下"
+    "签到页改成扫码签到；顶部小刷新只重查签到，列表原地不动",
+    "签到、上课前、作业和考试都会在后台提醒，App 关着也响",
+    "插件市场新增「我的插件」，连不上 GitHub 也能看能删；详情能看作者写的更新说明",
+    "学习助手能直接问这周要交什么作业，支持换服务商、模型和思考程度",
+    "签到这一页只查签到，整轮检查两路并行，检查间隔固定 20 分钟"
   ]
 }

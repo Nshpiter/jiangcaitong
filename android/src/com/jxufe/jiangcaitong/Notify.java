@@ -37,9 +37,12 @@ final class Notify {
     static final String CH_CLASS = "class";
     /** 作业 / 考试截止。可以晚几分钟看到，但得看得见。 */
     static final String CH_DUE = "due";
+    /** 签到。窗口只有十几分钟，过点就补不回来 —— 最高一档，带响。 */
+    static final String CH_SIGN = "sign";
 
     static final int ID_CLASS = 1000;
     static final int ID_DUE = 2000;
+    static final int ID_SIGN = 3000;
 
     // ---------------------------------------------------------------- 渠道
 
@@ -68,10 +71,20 @@ final class Notify {
             ch.setDescription("作业快截止、考试快开始");
             nm.createNotificationChannel(ch);
         }
+        // 签到单独一档（2026-12-01）：窗口十几分钟，静默就等于没提醒。
+        if (nm.getNotificationChannel(CH_SIGN) == null) {
+            NotificationChannel ch = new NotificationChannel(
+                    CH_SIGN, "签到提醒", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("有签到正在进行，过点就补不回来");
+            ch.enableVibration(true);
+            nm.createNotificationChannel(ch);
+        }
     }
 
     static String channelOf(String kind) {
-        return "class".equals(kind) ? CH_CLASS : CH_DUE;
+        if ("class".equals(kind)) return CH_CLASS;
+        if ("sign".equals(kind)) return CH_SIGN;
+        return CH_DUE;
     }
 
     // ---------------------------------------------------------------- 能不能响
@@ -151,7 +164,7 @@ final class Notify {
             b = new Notification.Builder(c, channelOf(kind));
         } else {
             b = new Notification.Builder(c);
-            b.setPriority("class".equals(kind)
+            b.setPriority("class".equals(kind) || "sign".equals(kind)
                     ? Notification.PRIORITY_HIGH : Notification.PRIORITY_DEFAULT);
         }
         b.setSmallIcon(R.drawable.ic_notify)
@@ -177,7 +190,8 @@ final class Notify {
     static void clear(Context c, String kind) {
         NotificationManager nm = mgr(c);
         if (nm == null) return;
-        nm.cancel("class".equals(kind) ? ID_CLASS : ID_DUE);
+        nm.cancel("class".equals(kind) ? ID_CLASS
+                : ("sign".equals(kind) ? ID_SIGN : ID_DUE));
     }
 
     static void clearAll(Context c) {

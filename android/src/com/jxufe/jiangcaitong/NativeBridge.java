@@ -193,6 +193,35 @@ public class NativeBridge {
         return u == null ? "" : u;
     }
 
+    /** 上一次原生崩溃的记录（2026-11-30，#7 崩溃留痕）。
+     *
+     *  只读：MainActivity 的 UncaughtExceptionHandler 把堆栈写进
+     *  files/crash.txt，这里原样读出来给「关于 → 复制诊断信息」。
+     *  没有崩溃过就返回空串。文件在 filesDir，Store.sweep 只清缓存，不会动它。 */
+    @JavascriptInterface
+    public String crashLog() {
+        try {
+            java.io.File f = new java.io.File(web.getContext().getFilesDir(), "crash.txt");
+            if (!f.exists() || f.length() <= 0) return "";
+            long n = Math.min(f.length(), 8192);
+            byte[] buf = new byte[(int) n];
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                int off = 0;
+                while (off < buf.length) {
+                    int r = in.read(buf, off, buf.length - off);
+                    if (r < 0) break;
+                    off += r;
+                }
+                return new String(buf, 0, off, "UTF-8");
+            } finally {
+                try { in.close(); } catch (Throwable ignored) { }
+            }
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /** 把一组 url 各自的 cookie 合并成一行 `a=1; b=2`（同名取深路径那条）。 */
     private String mergedWebCookies(final String[] urls) {
         if (Looper.myLooper() == Looper.getMainLooper()) return mergeOnMain(urls);

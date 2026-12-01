@@ -26,7 +26,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "web", "builtin_plugins.js")
 
 # 要预装的插件 id。以后想预装别的，往这里加一行。
-BUILTIN = ["study-ui"]
+# 2026-11-30：两个都撤了 ——
+#   · game-qlwh（千恋万花）只是随包内置的第三方安装包，用户这一版不要它进包；
+#   · cx-sign（签到助手）已废弃并从 plugins/ 删掉，签到改成宿主自己在原生签到页做。
+# 现在默认「一个都不预装」（等价 --clear）。
+BUILTIN = []
 
 HEAD = """/* 自动生成，别手改 —— 改插件后重跑 tools/embed_builtin.py
  * 这里列的是**随包预装**的插件：装上 App 就有，卸载后不会再回来。

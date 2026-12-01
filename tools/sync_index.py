@@ -194,6 +194,9 @@ def main():
             'at': when(rel),
             'role': (prev or {}).get('role') or ('作者' if author == OWNER else ''),
             'shots': shots,
+            # 2026-12-01：作者自己写的「这次更新了什么」，脚本原样保留，
+            # 不覆盖、不重算 —— 它不是从代码里读得出来的。
+            'changes': (prev or {}).get('changes') or [],
         }
         if prev:
             print('更新 %s → v%s（code %s → %s）' % (pid, ver, prev.get('code'), entry['code']))

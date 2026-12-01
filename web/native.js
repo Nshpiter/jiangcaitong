@@ -3131,6 +3131,22 @@
   var CX_GAP = 1300;
   var CX_JITTER = 350;
 
+  // 🔴 2026-11-30：扫描工数。2 = 一门课在等网络 / 课间 sleep 时，另一门在查。
+  //    课内仍是串行四发（课程页 → 作业 → 考试 → 活动），全局 CX_REQ_GAP 保证
+  //    任意两发 ≥480ms —— 峰值速率没升，只是不再发呆。一轮约 85 秒 → 约 45 秒。
+  //    撞 202 自动退回 1（cx.pipeOff），跑成一整轮再恢复双工。不做设置项。
+  var CX_WORKERS = 2;
+  var CX_PIPE_KEY = 'cx.pipeOff';
+  function cxPipeOff() {
+    try { return localStorage.getItem(CX_PIPE_KEY) === '1'; } catch (e) { return false; }
+  }
+  function cxPipeMark() {
+    try { localStorage.setItem(CX_PIPE_KEY, '1'); } catch (e) { /* 只活这一次 */ }
+  }
+  function cxPipeClear() {
+    try { localStorage.removeItem(CX_PIPE_KEY); } catch (e) { /* 同上 */ }
+  }
+
   /** 同一个学习通会话里，两个请求之间至少隔这么久（毫秒）。
    *
    *  为什么要在 cxHttp 里统一做，而不是在每个调用点加 sleep：
@@ -3140,8 +3156,12 @@
    *
    *  ⚠️ 别调到 0：学习通认的就是请求频率，0 等于退回改之前的样子。
    */
-  var CX_REQ_GAP = 350;
-  var cxLastReqAt = 0;          // cxHttp 的节流水位（毫秒时间戳）
+  // 🔴 2026-11-30 双工提速：350 → 480。双工后请求是连续的（课与课之间不再
+  //    发呆 1.3 秒），所以把「两个请求的最小间距」放宽一点：峰值约 2.1 发/秒，
+  //    比原来单门课内 2.86 发/秒**更慢更均匀** —— 风控看到的是更平稳的流，
+  //    不是更密的。提速提的是「把发呆时间利用起来」，不是「塞更多请求」。
+  var CX_REQ_GAP = 480;
+  var cxNextSlot = 0;           // cxHttp 槽位预约水位：下一发最早允许发出的时刻
 
   /** 被 202 拦下之后的冷静期（秒）。
    *
@@ -3450,6 +3470,9 @@
   /** 扫描进度。和 bridge.py 的 _CX_SCAN 同构，前端只认这几个键。 */
   var CX_SCAN = { state: 'idle', at: 0, i: 0, n: 0, course: '', phase: '',
                   err: '', kind: '' };
+  /* 「只看签到」快扫的进度（2026-12-01）。单独一份，不碰 CX_SCAN ——
+     快扫可能和整轮扫描同时在跑，写同一份会把整轮的进度和卡住判定弄乱。 */
+  var CX_SIGN_PROG = { i: 0, n: 0, course: '' };
   var CX_RESTORED = false;      // cookie 只还原一次
   var CX_USER = '';
 
@@ -3512,13 +3535,17 @@
    *     加上课间 1.8 秒，30 门课约 1 分 40 秒。 */
   function cxHttp(method, url, body, referer, headers) {
     return new Promise(function (resolve, reject) {
-      var wait = CX_REQ_GAP - (Date.now() - cxLastReqAt);
-      if (wait < 0) wait = 0;
+      // 🔴 槽位预约，不是「看上一发什么时候发的」：两个工并发调进来时，
+      //    老写法会算出同一个等待、同一刻一起发 —— 正是风控最恨的连发。
+      //    现在进门就把槽位订走（同步段，无 await），并发也一发一发排着走。
+      var now = Date.now();
+      var at = Math.max(now, cxNextSlot);
+      cxNextSlot = at + CX_REQ_GAP;
+      var wait = at - now;
       // 🔴 用 cxWait 而不是 setTimeout：后台那个 WebView 是隐藏页面，
       //    setTimeout 被节流，0.45 秒会变成 1 秒甚至 1 分钟（见 cxWait）。
       cxWait(wait).then(function () {
         var id = ++seq;
-        cxLastReqAt = Date.now();
         waiting[id] = { resolve: resolve, reject: reject };
         try {
           if (window.Android && typeof Android.req2 === 'function') {
@@ -3533,6 +3560,267 @@
         }
       });
     });
+  }
+
+  // ---------------------------------------------------------- 签到（2026-11-30）
+  //
+  // 签到页要「App 内直接签」。只做两支：普通（点击）签到、二维码扫码签到。
+  // 位置 / 手势 / 签到码 / 拍照 / 人脸 —— 那几把「钥匙」在老师屏幕上或教室里，
+  // 替人点等于替他撒谎，一律由 app.js 直接开学习通原页。
+  //
+  // 三步（对齐 ChaoxingSignFaker 的公开行为，未复制其源码）：
+  //   ① POST /newsign/preSign   ext 走 body，其余参数在 query 上
+  //   ② GET  /pptSign/analysis  取 code，再 analysis2（漏了有场次会回 fail-need-qrcode）
+  //   ③ POST /pptSign/stuSignajax  结果是一句纯文本暗号
+  //
+  // 🔴 身份（puid / 真名 / fid）从 userLogin4Uname.do 的 msg 里取，不认 cookie 里的 UID：
+  //    cookie 里的那个编号和 puid 不是一回事。
+  // 🔴 位置固定传 -1（不伪造）；设备号是本机随机串，落 localStorage，只为了
+  //    「同一设备不允许重复签到」这条不再误伤。
+  var CX_SIGN_NAME = {
+    USER: 'https://sso.chaoxing.com/apis/login/userLogin4Uname.do',
+    PRESIGN: 'https://mobilelearn.chaoxing.com/newsign/preSign',
+    ANALYSIS: 'https://mobilelearn.chaoxing.com/pptSign/analysis?vs=1&DB_STRATEGY=RANDOM',
+    ANALYSIS2: 'https://mobilelearn.chaoxing.com/pptSign/analysis2?DB_STRATEGY=RANDOM',
+    SIGN: 'https://mobilelearn.chaoxing.com/pptSign/stuSignajax'
+  };
+  var CX_SIGN_REF = 'https://mooc1.chaoxing.com/';
+  var CX_SIGN_SIGNED = [1, 2, 3, 9];
+  var CX_WHO = { at: 0, uid: 0, name: '', fid: 0 };
+
+  function cxSignFail(msg, kind) {
+    var e = new Error(msg);
+    e.kind = kind || 'fail';
+    return e;
+  }
+
+  function cxSignQS(map) {
+    var out = [];
+    Object.keys(map).forEach(function (k) {
+      var v = map[k];
+      if (v === null || v === undefined) return;      // 空参数不出现：学习通在意这个
+      out.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+    });
+    return out.join('&');
+  }
+
+  function cxSignJson(text, what) {
+    var t = String(text || '').replace(/^\s+/, '');
+    if (t.charAt(0) !== '{' && t.charAt(0) !== '[') {
+      if (t.indexOf('用户登录') >= 0 || t.indexOf('passport2') >= 0) {
+        throw cxSignFail('学习通登录态过期了，去「学习通」那一页重新连一次', 'auth');
+      }
+      throw cxSignFail(what + '没读出来，学习通可能改版了', 'parse');
+    }
+    try { return JSON.parse(t); } catch (e) {
+      throw cxSignFail(what + '没读出来（格式不对）', 'parse');
+    }
+  }
+
+  /** 一次签到请求：统一把 403 / 断网 / 5xx 翻成人话。 */
+  function cxSignReq(method, url, body, referer, headers) {
+    return cxHttp(method, url, body, referer || CX_SIGN_REF, headers)
+      .then(function (r) {
+        var st = Number(r && r.status) || 0;
+        var text = String((r && r.body) || '');
+        if (st === 403) throw cxSignFail('学习通登录态过期了，去「学习通」那一页重新连一次', 'auth');
+        if (st === 0) throw cxSignFail('请求没发出去，检查一下网络', 'net');
+        if (st >= 400) throw cxSignFail('学习通那边出错了（HTTP ' + st + '）', 'net');
+        return { status: st, body: text };
+      }, function (e) {
+        throw cxSignFail('请求没发出去：' + ((e && e.message) || e), 'net');
+      });
+  }
+
+  /** 真名 + 编号。只放内存，不落盘、不打日志。 */
+  function cxSignWho(force) {
+    if (!force && CX_WHO.uid) return Promise.resolve(CX_WHO);
+    return cxSignReq('GET', CX_SIGN_NAME.USER, '', 'https://i.mooc.chaoxing.com/')
+      .then(function (r) {
+        var j = cxSignJson(r.body, '账号信息');
+        var m = (j && j.msg) || {};
+        if (!m.puid || !m.name) {
+          throw cxSignFail('拿不到账号的真名和编号，先在学习通里把资料补全', 'auth');
+        }
+        CX_WHO = { at: Date.now(), uid: Number(m.puid) || 0,
+                   name: String(m.name), fid: Number(m.fid) || 0 };
+        return CX_WHO;
+      });
+  }
+
+  /** 本机设备号：88 位随机串，留着不换（学习通按设备去重）。 */
+  function cxSignDevice() {
+    var k = 'jct.cxs.dev';
+    var d = '';
+    try { d = String(localStorage.getItem(k) || ''); } catch (e) { d = ''; }
+    if (d) return d;
+    var cs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    var raw = '';
+    for (var i = 0; i < 88; i++) {
+      if (i === 86) { raw += '=='; break; }
+      raw += cs.charAt(Math.floor(Math.random() * cs.length));
+    }
+    try { localStorage.setItem(k, raw); } catch (e2) { /* 存不上就这一次用 */ }
+    return raw;
+  }
+
+  /** 这一场是哪种签到（otherId）+ ext。靠标题猜类型会签错，只认数字。 */
+  async function cxSignInfo(b) {
+    var courseId = String(b.courseId || '');
+    var classId = String(b.classId || '');
+    var activeId = String(b.activeId || '');
+    if (!courseId || !classId || !activeId) {
+      throw cxSignFail('这一场缺课程号，进去后自己点一下', 'noid');
+    }
+    var q = '?fid=' + encodeURIComponent(b.fid || 0) +
+            '&courseId=' + encodeURIComponent(courseId) +
+            '&classId=' + encodeURIComponent(classId) +
+            '&showNotStartedActive=0&_=' + Date.now();
+    var r = await cxSignReq('GET', CXS.ACTIVE_LIST + q, '', CX_SIGN_REF,
+                            { 'X-Requested-With': 'XMLHttpRequest' });
+    var j = cxSignJson(r.body, '活动列表');
+    var d = (j && j.data) || {};
+    var rows = d.activeList || [];
+    var row = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i] && rows[i].id) === activeId) { row = rows[i]; break; }
+    }
+    if (!row) throw cxSignFail('这一场在学习通里找不到了（可能已经结束）', 'gone');
+    return {
+      ok: true,
+      otherId: String(row.otherId == null ? '' : row.otherId),
+      ext: d.ext || {},
+      nameOne: String(row.nameOne || ''),
+      startTime: Number(row.startTime) || 0,
+      endTime: Number(row.endTime) || 0,
+      courseId: courseId, classId: classId, activeId: activeId,
+      fid: String(b.fid || 0)
+    };
+  }
+
+  /** 结果串 → 人话。kind='ok' 才是成了。 */
+  function cxSignResultText(t) {
+    var s = String(t == null ? '' : t).trim();
+    if (s === 'success') return { kind: 'ok', msg: '签到成功' };
+    if (s === 'success2') return { kind: 'end', msg: '这场已经结束了（可能是迟到了）' };
+    if (s === '您已签到过了') return { kind: 'signed', msg: '这场已经签过了' };
+    if (s.indexOf('同一设备不允许重复签到') >= 0) {
+      return { kind: 'dev', msg: '学习通说这台设备已经签过了' };
+    }
+    if (s === 'fail-need-qrcode') {
+      return { kind: 'needqr', msg: '学习通要扫老师屏幕上的二维码才认' };
+    }
+    if (s === '签到失败，请重新扫描。') {
+      return { kind: 'qrexp', msg: '二维码过期了，重新扫一次' };
+    }
+    if (s.indexOf('errorLocation') === 0) {
+      var dist = s.split('_')[1] || '';
+      return { kind: 'loc', msg: '位置超出范围' + (dist ? '，差 ' + dist + ' 米' : '') };
+    }
+    if (s.indexOf('validate') === 0) {
+      return { kind: 'cap', msg: '要过一次滑块验证，去学习通里签一下', enc2: s.replace(/^validate_?/, '') };
+    }
+    if (s.indexOf('checkFace_') === 0) {
+      return { kind: 'face', msg: '这场要人脸识别，去学习通里自己过一下', enc2: s.replace(/^checkFace_/, '') };
+    }
+    if (s.indexOf('[face]') === 0) return { kind: 'face', msg: '人脸校验没过' };
+    if (s.indexOf('用户不存在') >= 0 || s.indexOf('无效的用户') >= 0) {
+      return { kind: 'auth', msg: '学习通不认这个身份了，重新连一次' };
+    }
+    if (!s) return { kind: 'empty', msg: '学习通没回话（返回空）' };
+    return { kind: 'other', msg: s.slice(0, 120) };
+  }
+
+  /** 手势签到的图案。微信那条入口的签到页里带着 `id="signCode" value="…"`，
+   *  那串数字就是老师画的那条线的顺序（1~9）。有些学校把这个入口关了，
+   *  那就只能自己照着老师屏幕画 —— 界面会退到画板。
+   *  🔴 只读一次页面，不做任何猜测；取不到就老实说取不到。 */
+  async function cxGestureCode(b) {
+    var who = await cxSignWho(false);
+    var aid = String((b && b.activeId) || '');
+    if (!aid) throw cxSignFail('这一场缺活动号', 'fail');
+    var url = 'https://mobilewx.chaoxing.com/widget/weixin/sign/stuSignController/preSign' +
+      '?' + cxSignQS({ activeId: aid, puid: who.uid });
+    var r = await cxSignReq('GET', url, '', 'https://mobilelearn.chaoxing.com/',
+      { 'X-Requested-With': 'XMLHttpRequest' });
+    var m = /id="signCode"\s+value="([^"]+)"/.exec(String(r.body || ''));
+    if (!m || !m[1]) return { ok: false, kind: 'nogest', code: '',
+                               error: '这所学校不给自动取图案，照着屏幕画一次' };
+    return { ok: true, code: String(m[1]), kind: 'ok' };
+  }
+
+  /** 真签一次。b: {courseId, classId, activeId, fid, otherId, ext, code, enc} */
+  async function cxSignRun(b) {
+    var who = await cxSignWho(false);
+    var meta = {
+      courseId: String(b.courseId || ''),
+      classId: String(b.classId || ''),
+      activeId: String(b.activeId || ''),
+      fid: String(b.fid || who.fid || 0),
+      otherId: String(b.otherId == null ? '' : b.otherId),
+      ext: b.ext || {}
+    };
+    var preUrl = CX_SIGN_NAME.PRESIGN + '?' + cxSignQS({
+      courseId: meta.courseId,
+      classId: meta.classId,
+      activePrimaryId: meta.activeId,
+      general: 1, sys: 1, ls: 1, appType: 15,
+      uid: who.uid,
+      isTeacherViewOpen: 0
+    });
+    // ext 必须先 encodeURIComponent 再拼：裸 JSON 里的 & 和 + 会被表单编码吃掉
+    var pr = await cxSignReq('POST', preUrl,
+      'ext=' + encodeURIComponent(JSON.stringify(meta.ext || {})), CX_SIGN_REF, {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest'
+      });
+    var pt = String(pr.body || '');
+    if (pr.status === 302) throw cxSignFail('这一场你没有权限（不在这个班？）', 'deny');
+    if (pt.indexOf('校验失败，未查询到活动数据') >= 0) {
+      throw cxSignFail('这一场你没有权限（不在这个班？）', 'deny');
+    }
+    if (pt.indexOf('下次早点哦') >= 0) throw cxSignFail('这场签到已经结束了', 'expired');
+    var sm = /"primaryAttend"\s*:\s*\{[^{}]*?"status"\s*:\s*(\d+)/.exec(pt) ||
+             /signstatus\s*=\s*(\d+)/.exec(pt);
+    if (sm && CX_SIGN_SIGNED.indexOf(Number(sm[1])) >= 0) {
+      throw cxSignFail('已经签过了', 'signed');
+    }
+    // ② 分析那两个请求：不是必须，但漏了有些场次会回 fail-need-qrcode
+    try {
+      var ar = await cxSignReq('GET',
+        CX_SIGN_NAME.ANALYSIS + '&aid=' + encodeURIComponent(meta.activeId), '', preUrl,
+        { 'X-Requested-With': 'XMLHttpRequest' });
+      var am = /code='\+'([a-f0-9]+)'/.exec(String(ar.body || ''));
+      if (am) {
+        await cxSignReq('GET',
+          CX_SIGN_NAME.ANALYSIS2 + '&code=' + encodeURIComponent(am[1]), '', preUrl,
+          { 'X-Requested-With': 'XMLHttpRequest' });
+      }
+    } catch (e0) { /* 少两个埋点不影响签到，别让人卡在这一步 */ }
+
+    // ③ 发签到
+    var p = {
+      activeId: meta.activeId, courseId: meta.courseId, uid: who.uid,
+      clientip: '', latitude: '-1', longitude: '-1',
+      appType: 15, fid: meta.fid || who.fid || 0,
+      name: who.name, deviceCode: cxSignDevice()
+    };
+    if (meta.otherId === '2') {
+      if (b.enc) p.enc = String(b.enc);       // 二维码里带的 enc，没有它必失败
+      p.vpProbability = -1;
+      p.vpStrategy = '';
+    } else if (b.code) {
+      p.signCode = String(b.code);
+    }
+    if (b.validate) p.validate = String(b.validate);
+    if (b.enc2) p.enc2 = String(b.enc2);
+    var sr = await cxSignReq('POST', CX_SIGN_NAME.SIGN + '?' + cxSignQS(p), '', preUrl, {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest'
+    });
+    var res = cxSignResultText(sr.body);
+    res.ok = res.kind === 'ok';
+    return res;
   }
 
   // ---------------------------------------------------------- 中国大学 MOOC
@@ -4403,10 +4691,10 @@
     } catch (e) { return null; }
   }
 
-  function cxCacheSet(d) {
+  function cxCacheSet(d, atSec) {
     try {
       localStorage.setItem(CXS.CACHE,
-        JSON.stringify({ at: Math.floor(Date.now() / 1000), data: d }));
+        JSON.stringify({ at: atSec || Math.floor(Date.now() / 1000), data: d }));
     } catch (e) { /* 存不下就只活这一次 */ }
   }
 
@@ -4982,7 +5270,128 @@
     return { streak: 0, since: now, lastAt: now, resting: false };
   }
 
-  async function cxScanAll(prevRest, force, preCourses, activeNames, semester, skipKeys) {
+  /** 往届课的年份前缀：早于今年的四年，两位（25）和四位（2025）都收。
+   *  🔴 两位形式在 20xx 年 % 100 < 10 时会撞上今年的四位写法（2020 vs 2026），
+   *     那种年份只留四位，宁少认不错杀。 */
+  function cxOldYearPrefixes() {
+    var y = new Date().getFullYear();
+    var out = [];
+    for (var i = 1; i <= 4; i++) {
+      var yy = y - i;
+      if (yy < 2000) continue;
+      if (yy % 100 >= 10) out.push(('0' + (yy % 100)).slice(-2));
+      out.push(String(yy));
+    }
+    return out;
+  }
+
+  /** 课名是不是往届的（只看开头，避免「大学英语25周年」这种误伤）。 */
+  function cxIsOldCourse(name, pfx) {
+    var n = String(name || '').replace(/^\s+/, '');
+    if (!n) return false;
+    for (var i = 0; i < pfx.length; i++) {
+      if (n.indexOf(pfx[i]) === 0) return true;
+    }
+    return false;
+  }
+
+  /** 「只看签到」快扫：一门课只发一个请求（活动列表），不读课程页/作业/考试。
+   *
+   *  🔴 2026-11-30 用户：「检查的速度还是太慢了」。全量扫描是 32 门 × 4 个请求，
+   *     四十秒起步；而签到页要的只是「现在有没有签到」，作业/考试那三发纯属陪跑。
+   *     这里按教务课表挑在修的课（没有课表就全部教学班，上限 CX_SIGN_FAST_MAX），
+   *     一门一发 activelist，走同一套全局限流（CX_REQ_GAP），不写 rest、
+   *     不动 CX_SCAN —— 它不是一次扫描，只是「这一页的最新一眼」。
+   *
+   *  返回 { at, signs, courses, missed }；signs 的字段和全量扫描一模一样，
+   *  前端直接换掉 CX.data.signs 即可。 */
+  var CX_SIGN_FAST = { at: 0 };
+  var CX_SIGN_FAST_MAX = 20;
+
+  async function cxSignFastScan(names, semester, skipKeys, allowOld) {
+    var white = cxNormWhite(names);
+    var term = cxCurTerm(semester);
+    var courses = cxUniqueCourses(await cxCourses());
+    var skipSet = {};
+    var skipArr = Array.isArray(skipKeys) ? skipKeys : [];
+    for (var s0 = 0; s0 < skipArr.length; s0++) {
+      if (skipArr[s0]) skipSet[String(skipArr[s0])] = 1;
+    }
+    var allowSet = {};
+    var allowArr = Array.isArray(allowOld) ? allowOld : [];
+    for (var a0 = 0; a0 < allowArr.length; a0++) {
+      if (allowArr[a0]) allowSet[String(allowArr[a0])] = 1;
+    }
+    var oldPfx = cxOldYearPrefixes();
+    var picked = [];
+    var missed = 0;
+    for (var i = 0; i < courses.length; i++) {
+      var c = courses[i];
+      var k0 = cxRestKey(c.courseId, c.classId);
+      var skipped = skipSet[k0];
+      if (!skipped && !allowSet[k0] && cxIsOldCourse(c.title, oldPfx)) skipped = 1;
+      if (skipped) { missed++; continue; }
+      // 有教务课表 ⇒ 只问这学期在修的；没有 ⇒ 退到「全部没被屏蔽的」。
+      if (white.length && !cxIsActiveCourse(c, white, term)) { missed++; continue; }
+      picked.push(c);
+      if (picked.length >= CX_SIGN_FAST_MAX) break;
+    }
+    var signs = [];
+    var got = 0;
+    // 2026-12-01：签到页要看着进度走（第几门 / 一共几门），别只有一颗转圈。
+    CX_SIGN_PROG = { i: 0, n: picked.length, course: '' };
+    try {
+      for (var p = 0; p < picked.length; p++) {
+        CX_SIGN_PROG.i = p;
+        CX_SIGN_PROG.course = picked[p].title;
+        var rows;
+        try {
+          rows = await cxActiveList(picked[p]);
+        } catch (e) {
+          // auth 是全局的，往上抛让界面去重连；其余（改版/网络/没开）都只算这门没读到。
+          if (e && e.kind === 'auth') throw e;
+          if (e && e.busy) throw e;
+          continue;
+        }
+        got++;
+        for (var j = 0; j < rows.length; j++) {
+          if (rows[j].kind !== 'sign') continue;
+          rows[j].course = picked[p].title;
+          rows[j].courseId = picked[p].courseId;
+          signs.push(rows[j]);
+        }
+      }
+    } finally {
+      // 成了、抛了都要收掉：留着的话签到页会一直挂着一条走完的进度。
+      CX_SIGN_PROG = { i: 0, n: 0, course: '' };
+    }
+    CX_SIGN_FAST = { at: Date.now(), signs: signs, courses: got, missed: missed };
+    // 把这一份签到写回缓存：作业/考试那部分沿用上次整轮的结果，
+    // 只替换「这次真查过的那几门」的签到 —— 下一次轮询（/api/cx/todo）
+    // 就能立刻把最新的签到带给界面，不用等整轮扫描跑完。
+    try {
+      var oldD = cxCacheGet();
+      if (oldD) {
+        var patched = JSON.parse(JSON.stringify(oldD));
+        var dones = {};
+        for (var q = 0; q < picked.length; q++) {
+          dones[String(picked[q].courseId) + ':' + String(picked[q].classId)] = 1;
+        }
+        var keep = [];
+        var oldS = Array.isArray(patched.signs) ? patched.signs : [];
+        for (var os = 0; os < oldS.length; os++) {
+          if (dones[String(oldS[os].courseId) + ':' + String(oldS[os].classId)]) continue;
+          keep.push(oldS[os]);
+        }
+        patched.signs = keep.concat(signs);
+        cxCacheSet(patched, patched.at || Math.floor(Date.now() / 1000));
+      }
+    } catch (e9) { /* 写不进去就算了，界面还有本次返回值 */ }
+    return { ok: true, at: Math.floor(Date.now() / 1000), signs: signs,
+             courses: got, missed: missed };
+  }
+
+  async function cxScanAll(prevRest, force, preCourses, activeNames, semester, skipKeys, allowOld) {
     // preCourses 由 /api/cx/scan 在没有 UID 时先探一次拿到（见那里的注释）。
     // ⚠️ 只在「真的是个数组」时采信：`cxCourses()` 拿不到会抛，不会返回空数组，
     //    所以走到这里还拿到空数组 = 上游传错了，重取一次更稳。
@@ -5005,6 +5414,25 @@
     //    「大学物理实验」同时有 26-27-1 和 25-26-2 两个班。压成一个 ⇒
     //    只查了其中**一个**班，顺序一换本学期的作业就一条都不在了。
     var uniq = cxUniqueCourses(courses);
+
+    // 🔴 2026-11-30：往届课**默认不查**（用户：「现在是 26 年，就屏蔽所有 25 开头的课」）。
+    //    判据只看课名开头的学年：学习通的课名就是「25... 线性代数」这种写法，
+    //    取早于今年的前四年（26 年 ⇒ 25/24/23/22），四位写法「2025…」同样认。
+    //    点过「打开」的记在 allowOld 里，下一轮不能再按年份塞回屏蔽名单。
+    var allowSet = {};
+    var allowArr = Array.isArray(allowOld) ? allowOld : [];
+    for (var ao = 0; ao < allowArr.length; ao++) {
+      if (allowArr[ao]) allowSet[String(allowArr[ao])] = 1;
+    }
+    var oldPfx = cxOldYearPrefixes();
+    var autoSkip = {};
+    for (var uq = 0; uq < uniq.length; uq++) {
+      var ck0 = cxRestKey(uniq[uq].courseId, uniq[uq].classId);
+      if (allowSet[ck0]) continue;
+      if (!cxIsOldCourse(uniq[uq].title, oldPfx)) continue;
+      autoSkip[ck0] = 1;
+      skipSet[ck0] = 1;
+    }
 
     var items = [], failed = [];
     var PHASE = '作业 · 考试 · 课堂活动';
@@ -5065,7 +5493,55 @@
     var authN = 0;                // 连续几门课 auth 了
     var authStop = false;         // 连续够了 ⇒ 认定会话真的没了
 
-    for (var k = 0; k < uniq.length; k++) {
+    // 🔴 2026-11-30 双工流水线：原来的「一个 for 循环逐门查」拆成 scanOne + 工。
+    //    单门课内部一字未动（四发顺序、rest 判定、failed 记法照旧）；变的只是
+    //    「下一门不必等上一门睡完」。整轮停手条件（busyOut / authStop）由工在
+    //    领下一门前检查，停手后最多把已在飞的那一门查完，不再领新课。
+    // 🔴 2026-11-30 用户：「每次都优先检查完所有课的签到，再来检查作业」。
+    //    改成两段：①先把每门课的签到查完（一门一发活动列表，最便宜的那个请求），
+    //    ②再按原来的四发去补作业 / 考试（活动列表这一发复用①的结果，不重复发）。
+    //    一轮的总请求数不变，变的是顺序 —— 签到这类几分钟的窗口先有答案，
+    //    作业那种一天都不变的慢慢补。
+    var preAct = {};
+    var preList = [];
+    for (var pp = 0; pp < uniq.length; pp++) {
+      var cp0 = uniq[pp];
+      if (skipSet[cxRestKey(cp0.courseId, cp0.classId)]) continue;
+      // 有教务课表 ⇒ 只查这学期在修的；结课那批仍由第二阶段按间隔探一眼。
+      if (white.length && !cxIsActiveCourse(cp0, white, term)) continue;
+      // 结课的课本来就按 7 天间隔探（见 scanOne 里的 CX_ACT_PROBE_GAP）——
+      // 第一段也守这个间隔，不然等于每轮多发出几十个「已知结课」的请求。
+      var stp0 = prevRest[cxRestKey(cp0.courseId, cp0.classId)] || {};
+      var tierp0 = white.length ? 'deep' : (force ? 'deep' : (stp0.cold === true ? 'act' : 'deep'));
+      if (tierp0 === 'act' && stp0.act === true && !force &&
+          nowSec - (stp0.lastAt || 0) < CX_ACT_PROBE_GAP) continue;
+      preList.push(cp0);
+    }
+    var preN = 0;
+    for (var pq = 0; pq < preList.length; pq++) {
+      var cp1 = preList[pq];
+      CX_SCAN.phase = '先看签到 · 第 ' + (pq + 1) + '/' + preList.length + ' 门';
+      CX_SCAN.course = cp1.title;
+      CX_SCAN.i = pq;
+      CX_SCAN.n = preList.length;
+      try {
+        var pRows = await cxActiveList(cp1);
+        preAct[cxRestKey(cp1.courseId, cp1.classId)] = pRows;
+        for (var pj = 0; pj < pRows.length; pj++) {
+          pRows[pj].course = cp1.title;
+          pRows[pj].courseId = cp1.courseId;
+        }
+        preN++;
+      } catch (ep) {
+        // 真掉线 / 被风控：这两个是整轮的结论，别在签到这段里吞掉。
+        if (ep && ep.kind === 'auth') throw ep;
+        if (ep && ep.busy) throw ep;
+        // 其余（改版 / 网络 / 这门没开）只当这门没读到，第二阶段还会再试一次。
+      }
+    }
+
+    var cursor = 0;
+    async function scanOne(k) {
       var c = uniq[k];
       var ckey = cxRestKey(c.courseId, c.classId);
 
@@ -5082,12 +5558,13 @@
       //    这是「学习通同步慢」的主要来源 —— 往期课每轮都要探一次签到。
       if (skipSet[ckey]) {
         allCourses.push({ course: c.title, courseId: c.courseId,
-                          classId: c.classId, tier: 'skip' });
+                          classId: c.classId, tier: 'skip',
+                          auto: autoSkip[ckey] ? 1 : 0 });
         CX_SCAN.i = deepDone;
         CX_SCAN.n = deepTotal;
         CX_SCAN.course = c.title;
         CX_SCAN.phase = '已屏蔽，跳过';
-        continue;
+        return;
       }
 
       var st = prevRest[ckey] || {};
@@ -5120,7 +5597,7 @@
         CX_SCAN.n = deepTotal;
         CX_SCAN.course = c.title;
         CX_SCAN.phase = '已结课，跳过';
-        continue;
+        return;
       }
 
       // 这门课这一轮读到的条目，用来算「最新内容时间」（冷课判据要）
@@ -5164,16 +5641,16 @@
             authN++;
             // 连续够了才认「会话没了」，见 authN 那段。
             if (authN >= CX_AUTH_STREAK) {
-              for (var y0 = k + 1; y0 < uniq.length; y0++) {
+              for (var y0 = cursor; y0 < uniq.length; y0++) {
                 failed.push({ course: uniq[y0].title, why: '登录态失效，没查',
                               part: 'auth', code: 'auth' });
               }
               authStop = true;
-              break;
+              return;
             }
-            continue;                       // 只这一门没查到，接着看下一门
+            return;                         // 只这一门没查到，工去领下一门
           }
-          if (e0 && e0.busy) { busyOut = true; break; }
+          if (e0 && e0.busy) { busyOut = true; return; }
         }
         // 探到「最近还有活动」⇒ 这门课其实还在动，下一轮恢复全扫。
         // 不清 resting 的话，它会被自己的结课结论永远锁在 act 档。
@@ -5195,10 +5672,10 @@
         CX_SCAN.n = deepTotal;
         CX_SCAN.course = c.title;
         CX_SCAN.phase = '已结课，只看了签到';
-        if (k < uniq.length - 1) {
+        if (cursor < uniq.length) {
           await cxSleep(CX_GAP + Math.random() * CX_JITTER);
         }
-        continue;
+        return;
       }
 
       var meta = null;
@@ -5215,28 +5692,30 @@
           note((e && e.message) || e, 'course', e.kind);
           authN++;
           if (authN >= CX_AUTH_STREAK) {
-            for (var y = k + 1; y < uniq.length; y++) {
+            for (var y = cursor; y < uniq.length; y++) {
               failed.push({ course: uniq[y].title, why: '登录态失效，没查',
                             part: 'auth', code: 'auth' });
             }
             authStop = true;
-            break;
+            return;
           }
-          // 只这一门打不开（归档课常见）⇒ 跳过它，进度照走，接着下一门。
+          // 只这一门打不开（归档课常见）⇒ 跳过它，进度照走，工去领下一门。
           deepDone++;
           CX_SCAN.i = deepDone;
           CX_SCAN.n = deepTotal;
           CX_SCAN.course = c.title;
-          if (k < uniq.length - 1) {
+          if (cursor < uniq.length) {
             await cxSleep(CX_GAP + Math.random() * CX_JITTER);
           }
-          continue;
+          return;
         }
         // 被风控拦下：第一门课就停，不再挨个去撞同一堵墙。
-        if (e && e.busy) { busyOut = true; break; }
+        if (e && e.busy) { busyOut = true; return; }
         note((e && e.message) || e, 'course', e && e.kind);
       }
 
+      // 另一个工撞了风控 ⇒ 这门也停，一个请求都不再多发。
+      if (busyOut) return;
       // 三个模块各查各的：一个挂了不能连累另外两个。
       // 🔴 每个失败都要记进 failed —— 否则「没读到」会被当成「没有」。
       var stop = false;
@@ -5249,7 +5728,7 @@
           if (e2 && e2.kind === 'auth') { stop = true; authN++; }
           if (e2 && e2.busy) { busyOut = true; stop = true; }
         }
-        if (!stop) {
+        if (!stop && !busyOut) {
           try {
             var eRows = await cxExamList(c, meta);
             eN = eRows.length; eOk = true; push(eRows);
@@ -5270,10 +5749,12 @@
         note('课程页没打开，没查', 'exam', 'nocourse');
       }
 
-      // 活动列表不需要 stuenc，课程页挂了也能查
-      if (!stop) {
+      // 活动列表不需要 stuenc，课程页挂了也能查。
+      // 🔴 第一阶段已经把「在修的课」都查过一遍了，这里直接拿那份结果，
+      //    不重复请求（结课那批没进第一阶段，仍在这里现查）。
+      if (!stop && !busyOut) {
         try {
-          var aRows = await cxActiveList(c);
+          var aRows = preAct[ckey] ? preAct[ckey] : await cxActiveList(c);
           aN = aRows.length; aOk = true; push(aRows);
         } catch (e4) {
           note((e4 && e4.message) || e4, 'active', e4 && e4.kind);
@@ -5284,7 +5765,7 @@
 
       // 被拦了就到此为止。剩下的课**一个请求都不发** —— 越问封得越久，
       // 而且它们本来就不该出现在「没查到」的名单里。
-      if (busyOut) break;
+      if (busyOut) return;
 
       deepN++;
       deepDone++;
@@ -5299,13 +5780,13 @@
         // 拿「登录失效」当「空」的话，被限流的那一轮会把一批课直接判成结课。
         authStop = authStop || (authN >= CX_AUTH_STREAK);
         if (authStop) {
-          for (var y2 = k + 1; y2 < uniq.length; y2++) {
+          for (var y2 = cursor; y2 < uniq.length; y2++) {
             failed.push({ course: uniq[y2].title, why: '登录态失效，没查',
                           part: 'auth', code: 'auth' });
           }
-          break;
+          return;
         }
-        continue;                       // 只这一门没读到，接着下一门
+        return;                         // 只这一门没读到，工去领下一门
       }
 
       // ---- 结课判定 ----
@@ -5334,10 +5815,22 @@
       // 没读到 ⇒ streak / since 原地不动：既不加（那是拿失败当空），
       // 也不清零（那会让好不容易攒的次数白费）。rest 里已经继承了原值。
 
-      if (k < uniq.length - 1) {
+      if (cursor < uniq.length) {
         await cxSleep(CX_GAP + Math.random() * CX_JITTER);
       }
     }
+    async function scanWorker() {
+      while (cursor < uniq.length) {
+        if (busyOut || authStop) return;
+        var k = cursor++;               // 同步段领课，两个工不会领到同一门
+        await scanOne(k);
+      }
+    }
+    // 撞过 202 ⇒ 退回单工（cxPipeOff）；跑成一整轮后 /api/cx/scan 清标记恢复双工。
+    var pipeN = cxPipeOff() ? 1 : CX_WORKERS;
+    var workers = [];
+    for (var wi = 0; wi < pipeN; wi++) workers.push(scanWorker());
+    await Promise.all(workers);
 
     // 🔴 0.44.0：撞上风控就整轮作废，**不返回半份结果**。
     //    以前的做法是继续往下扫，每门课各记一条「查得太频繁」—— 于是
@@ -5498,7 +5991,10 @@
     return {
       state: CX_SCAN.state, at: CX_SCAN.at, i: CX_SCAN.i,
       n: CX_SCAN.n, course: CX_SCAN.course, phase: CX_SCAN.phase,
-      err: CX_SCAN.err, kind: CX_SCAN.kind
+      err: CX_SCAN.err, kind: CX_SCAN.kind,
+      // 「只看签到」快扫在飞时的进度；没在跑就是 null。
+      sign: CX_SIGN_PROG.n ? { i: CX_SIGN_PROG.i, n: CX_SIGN_PROG.n,
+                             course: CX_SIGN_PROG.course } : null
     };
   }
 
@@ -8587,6 +9083,52 @@
             return { ok: false, error: mmsg, kind: mkind, needLogin: mkind === 'auth' };
           }
         }
+        // ---- 签到（2026-11-30）----
+        // 签到页「App 内直接签」用的两个口：先问类型（signinfo），再签（sign）。
+        // 都只做普通签到与二维码签到，其余类型 app.js 直接开学习通原页。
+        if (path === '/api/cx/gescode') {
+          cxRestore();
+          try {
+            return await cxGestureCode(body || {});
+          } catch (e) {
+            return { ok: false, kind: (e && e.kind) || 'net',
+                     error: String((e && e.message) || e),
+                     needLogin: (e && e.kind) === 'auth' };
+          }
+        }
+        if (path === '/api/cx/signscan') {
+          cxRestore();
+          try {
+            return await cxSignFastScan((body && body.activeNames) || null,
+              String((body && body.semester) || ''),
+              (body && body.skip) || null,
+              (body && body.allowOld) || null);
+          } catch (e) {
+            return { ok: false, kind: (e && e.kind) || 'net',
+                     error: String((e && e.message) || e),
+                     needLogin: (e && e.kind) === 'auth' };
+          }
+        }
+        if (path === '/api/cx/signinfo') {
+          cxRestore();
+          try {
+            return await cxSignInfo(body || {});
+          } catch (e) {
+            return { ok: false, kind: (e && e.kind) || 'net',
+                     error: String((e && e.message) || e),
+                     needLogin: (e && e.kind) === 'auth' };
+          }
+        }
+        if (path === '/api/cx/sign') {
+          cxRestore();
+          try {
+            return await cxSignRun(body || {});
+          } catch (e) {
+            return { ok: false, kind: (e && e.kind) || 'net',
+                     error: String((e && e.message) || e),
+                     needLogin: (e && e.kind) === 'auth' };
+          }
+        }
         if (path === '/api/cx/login') {
           var cuser = String(body.user || '').replace(/^\s+|\s+$/g, '');
           var cpwd = body.pass || '';
@@ -8713,7 +9255,9 @@
                 // 教务给的当前学期，用来判「学习通这个班是不是别的学期开的」。
                 String((body && body.semester) || ''),
                 // 用户屏蔽的课（"courseId:classId"）。命中的一个请求都不发。
-                (body && body.skip) || null);
+                (body && body.skip) || null,
+                // 用户从「往届默认不查」里手动打开的那些课，同样按 key 记。
+                (body && body.allowOld) || null);
             };
             // 上一份结果里的 rest 就是「哪些课已经结课」的记忆。
             // 每次重来都要现取 —— 重来那一轮已经写过缓存了。
@@ -8746,6 +9290,8 @@
               CX_SCAN.kind = '';
               // 这一轮完整跑完了 ⇒ 冷静期作废。下次点就该正常查。
               cxBusyClear();
+              // 一整轮没撞风控 ⇒ 恢复双工（如果上次撞过被降成单工）。
+              cxPipeClear();
             } catch (e) {
               CX_SCAN.state = 'error';
               CX_SCAN.err = String((e && e.message) || e).slice(0, 140);
@@ -8753,7 +9299,8 @@
               // 直接给一个「重连」按钮，不用人再输一遍。
               CX_SCAN.kind = String((e && e.kind) || '');
               // 被风控拦了 ⇒ 记 15 分钟。这 15 分钟里他再点，连请求都不发。
-              if (CX_SCAN.kind === 'busy') cxBusyMark();
+              // 同时把双工降成单工：下一轮（冷静期后）更保守，跑成了再恢复。
+              if (CX_SCAN.kind === 'busy') { cxBusyMark(); cxPipeMark(); }
             }
           })();
           return { ok: true, started: true, scan: cxScanState() };
@@ -9022,7 +9569,15 @@
           var aurl = String((body && body.url) || '');
           var akey = String((body && body.key) || '');
           var apayload = (body && body.payload) || {};
-          if (!/^https:\/\/api\.deepseek\.com\//i.test(aurl)) {
+          // 域名白名单：只允许预置的几家 OpenAI 兼容服务，防止被别处借这条通道乱发。
+          var AI_HOSTS = ['api.deepseek.com', 'dashscope.aliyuncs.com',
+            'api.openai.com', 'open.bigmodel.cn', 'api.moonshot.cn', 'api.siliconflow.cn'];
+          var ahost = '';
+          try { ahost = new URL(aurl).hostname.toLowerCase(); } catch (e3) { ahost = ''; }
+          var hostOk = /^https:\/\//i.test(aurl) && AI_HOSTS.some(function (h) {
+            return ahost === h || ahost.slice(-(h.length + 1)) === '.' + h;
+          });
+          if (!hostOk) {
             return { ok: false, error: '服务地址不允许' };
           }
           if (!akey) return { ok: false, error: '请先填写服务密钥' };
@@ -9335,6 +9890,7 @@
         CX_RESTORED = false; CX_USER = '';
         CX_SCAN.state = 'idle'; CX_SCAN.at = 0; CX_SCAN.i = 0;
         CX_SCAN.n = 0; CX_SCAN.course = ''; CX_SCAN.phase = ''; CX_SCAN.err = '';
+        CX_SIGN_PROG = { i: 0, n: 0, course: '' };
       },
       // 教务那边的会话状态机（loggedIn / loggedUser），同样是有记忆的，
       // 不开这两个口子就没法在同一个页面里连着验几种会话状态。

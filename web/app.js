@@ -139,8 +139,8 @@ const ZL = { scan: false, sheet: false, billsTry: 0, billsOpen: false, prog: '',
    自动改成 build_apk.py 里的 VERSION_NAME / VERSION_CODE —— 这里照旧要写，
    但**不用手改**，改了也会被覆盖。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '1.0.6';
-const APP_CODE = 8;
+const APP_VERSION = '1.0.8';
+const APP_CODE = 15;
 
 /* 2026-11-23：这里原来有 HELP_URL（功能说明书，指向 hobson.cc/help/）。
    「说明」按钮删了，地址也一起删 —— 那一页是原作者站点的航院通说明书。 */
@@ -435,6 +435,9 @@ let CFG = Object.assign(
     // 学习通「屏蔽的课程」：元素是 "courseId:classId"（和 native 侧 cxRestKey 同口径）。
     // 往期/结课的课每轮都要探一遍签到，课多的人一轮几十个请求 —— 屏蔽掉就不发了。
     cxSkip: [],
+    // 2026-11-30：往届课按名字里的学年**默认不查**，用户点开的那几门记在这里，
+    // 否则每轮都会被年份规则重新塞回屏蔽名单，等于开了白开。
+    cxAllowOld: [],
     // 2026-11-28 U117：生活页**已下载**的组件 id。null = 第一次打开，按
     // LIFE_WIDGETS 里的 pre 装（现有四张卡都在）。空数组 = 一个都没下载。
     lifeWidgets: null,
@@ -662,6 +665,41 @@ function appLogText() {
   } catch (e) { return ''; }
 }
 
+/* ---- 崩溃留痕（2026-11-30，#7）---------------------------------------
+ * 以前 JS 抛错不留任何痕迹，用户报「白屏 / 点了没反应」只能拿截图猜。
+ * 现在把未捕获错误写进上面那份环形日志（带 ERR 前缀，好过滤），
+ * 「关于 → 复制诊断信息」一键带走：版本 + 机型 + 最近日志 + 原生崩溃堆栈。
+ * 🔴 只存本机；fbScrub 落盘即脱敏；监听器自己绝不抛错。 */
+window.addEventListener('error', (e) => {
+  try {
+    const src = String(e.filename || '').split('/').pop();
+    appLog('ERR ' + CUR_PAGE + ' ' + (e.message || '脚本出错') +
+      (src ? ' @' + src + ':' + (e.lineno || 0) : ''));
+  } catch (e2) { /* 记录失败不连累正事 */ }
+});
+window.addEventListener('unhandledrejection', (e) => {
+  try {
+    const r = e && e.reason;
+    appLog('ERR ' + CUR_PAGE + ' Promise ' +
+      ((r && r.message) || String(r == null ? '未知原因' : r)));
+  } catch (e2) { /* 同上 */ }
+});
+
+/** 诊断信息全文：给「关于 → 复制诊断信息」用。 */
+function diagText() {
+  let crash = '';
+  try {
+    if (NATIVE && window.Android && typeof window.Android.crashLog === 'function') {
+      crash = String(window.Android.crashLog() || '');
+    }
+  } catch (e) { crash = ''; }
+  const log = appLogText().split('\n').slice(-30).join('\n');
+  return 'v' + APP_VERSION + ' (code ' + APP_CODE + ')' +
+    (NO_UPDATE ? ' 测试版' : '') + '\n' + navigator.userAgent +
+    '\n\n[原生崩溃]\n' + (crash || '无') +
+    '\n\n[最近日志]\n' + (log || '无');
+}
+
 /* ---------------- 连接结果记录（U87 起；U94 已摘掉面板） ----------------
  *
  * U87 曾把这里做成「账号管理 → 诊断」的一个弹层，U94 用户看了说
@@ -783,6 +821,7 @@ function toast(msg, ms) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => { el.hidden = true; }, ms || 2000);
 }
+
 
 function esc(s) {
   return String(s == null ? '' : s)
@@ -2534,7 +2573,7 @@ function switchTab(name) {
     // 🔴 2026-11-24 U67：「每次点开学习界面都自动检查学习通没做好」。
     // 原来只有学习通那个子视图（cxEnter）才会查；用户停在 MOOC 视图时切进来
     // 一次都不查。这里**不管当前是哪个子视图**都走一次自动检查，
-    // cxAutoCheckOnTab 内部按 30 分钟阈值挡着，30 分钟内反复切页不会重复请求。
+    // cxAutoCheckOnTab 内部按 20 分钟阈值挡着，20 分钟内反复切页不会重复请求。
     cxAutoCheckOnTab();
     // 随堂练习快查（0.52.3 v6）：进这一页顺手问一次「今天这几门课现在有没有
     // 正在进行的练习/签到」。不 await、不挡渲染，失败就当没查（见 cxLiveRun）。
@@ -3481,7 +3520,7 @@ function renderWeek() {
   $('wkToday').classList.toggle('is-back', !ttIsNow());
   $('wkToday').textContent = ttIsNow() ? '今天' : '现在';
 
-  renderGutter();
+  renderGutter(week);
   const track = $('wkTrack');
   track.innerHTML = '';
   // 越界那一页画成空表：拖到头时橡皮筋只露一点点边，
@@ -3602,7 +3641,7 @@ const DAY_BREAK_H = 6;         // 普通缝的高度（px）
 const BREAK_LABEL_H = 24;      // 写名字的缝（午休 / 晚餐）
 
 /** 左边固定的「节次 / 起止时间」栏。它不跟着翻页走，所以只画一次。 */
-function renderGutter() {
+function renderGutter(week) {
   const units = (curTT().unitCount || 10);
   const tt = times();
   const g = $('wkGutter');
@@ -3627,7 +3666,8 @@ function renderGutter() {
     //   课间长短会变，但「上午两大节」这件事是课表本来的结构。
     //   （`dayBreaks` 那个 6px 的缝仍在，它跟的是真实课间，两件事不冲突。）
     const bigEnd = ((p + 1) % 2 === 0);
-    html += '<div class="g-slot' + (bigEnd ? ' gb' : '') + '" data-p="' + p +
+    html += '<div class="g-slot' + (bigEnd ? ' gb' : '') +
+      '" data-p="' + p +
       '" style="grid-row:' + rowOf(p, breaks) + '">' +
       (tt[p][0] ? '<i>' + tt[p][0] + '</i>' : '') +
       '<b>' + (p + 1) + '</b>' +
@@ -7361,11 +7401,13 @@ const CX_COOL_SEC = 90;
 //
 // 每次进「学习」页 / 从后台切回来都会过一遍这个闸：距上次扫完超过阈值就自己扫。
 //
-// 🔴 阈值 30 分钟（2026-11-23 曾试过 10 分钟，用户当场要求按原样改回来）：
+// 🔴 阈值 20 分钟（2026-11-30 用户定：固定 20 分钟，不做可调滑杆）：
 //    一次全量扫描要 60~90 秒、几十个请求，扫得太勤超星会直接 403（限流）。
-//    30 分钟意味着「一节课里切进切出七八次，最多只扫一次」，够用且安全。
-// ⚠️ 别调到 2 分钟以下：那点间隔挡不住连续戳。
-const CX_AUTO_SEC = 30 * 60;
+//    2026-11-23 试过 10 分钟，当场撞到 403 被要求改回 30 —— 所以下限就停在 20，
+//    这是「更及时」和「不被限流」之间能接受的最紧一档。
+//    20 分钟意味着「一节课里切进切出七八次，最多只扫一次」。
+// ⚠️ 别调到 10 分钟以下：那点间隔挡不住连续戳，403 会直接让整页查不出东西。
+const CX_AUTO_SEC = 20 * 60;
 // 自动查失败之后隔多久再试。
 // 没有它的话，一次网络抖动会让用户**每次**进页面都撞一次失败 ——
 // 而自动查是静默的，他只会觉得「怎么一进这一页就转圈」。
@@ -9436,15 +9478,8 @@ $('accBack').addEventListener('click', () => switchTab('me'));
  *   2. 没有倒计时的作业**不等于**已过期（实测真有「未交但没倒计时」的）；
  *   3. 断开连接要连缓存一起清，否则换个人拿这手机还能看到你的作业。
  */
-/* 学习通列表首屏铺几条。
-   🔴 真机 360×712 上这一页的可用高度是 544（四个分段各扣掉分段条之后）。
-      这一整套 = 头部 + 签到卡 + 分类药丸 + 列表 + 「还有 N 条」+ 两颗按钮。
-      原来排序是单独一行「按紧急度 | 按课程」（40px + 上下缝），4 条时整页
-      656、要滑 112，才降到 3 条。后来把排序缩成分类药丸行右边的一颗按钮
-      （省 48px）。但实测 4 条仍是 620 / 544 —— 多出来的不只是排序那一行，
-      还有签到卡和「还有 N 条」。所以 3 条不变。
-      ⇒ 排序并进分类行省下的 48px，用来把 3 条**完整显示**（不再挤），
-        以及让签到卡不必再压。 */
+/* 学习通列表首屏铺几条。正式版是 3；插件接管后这一页由插件画，
+   这个值只影响「卸载插件后」的原生页。保持与正式版一致。 */
 const CX_FIRST = 3;
 
 const CX = {
@@ -10504,20 +10539,37 @@ function signStamp(it) {
 }
 
 /** 进「签到」这一页：先保证数据在，再画。
- *  数据已经查过就不重打请求（cxAutoCheckOnTab 自己有 30 分钟阈值）。 */
+ *  🔴 2026-11-30 用户：「扫完签到之后就不要显示了，接下来只是学习通界面再扫一次作业」。
+ *     所以这一页**只查签到**（`sgQuickRefresh`，一门一个请求），不在这儿抡整轮扫描：
+ *     作业 / 考试那一趟归学习通页，进度也在那边显示。 */
 async function signEnter() {
   signPaint();                       // 先把现有数据摆出来，别让人对着空白等
   if (CX.state === null) {
-    await cxAutoCheckOnTab();
+    await cxRefresh(true);
     signPaint();
     return;
   }
-  cxAutoCheckOnTab();                // 后台对一次，回来了自己重画
+  if (CX.state !== 'ok') return;
+  const lastAt = CX.data && CX.data.at ? Number(CX.data.at) : 0;
+  // 2026-12-01：顶上还挂着「登录态过期」时，进这一页必须真查一次 ——
+  // 用户可能刚在学习通页重连好了，20 分钟阈值内直接返回会让那条横幅一直挂着。
+  if (lastAt && Date.now() / 1000 - lastAt < CX_AUTO_SEC && !(SG.msgBad && SG.retry)) return;
+  sgQuickRefresh();
 }
 
 function signPaint() {
   const box = $('cxSignBody');
   if (!box) return;
+
+  // 扫完了就把顶上那颗圈收回去（重查可能是自动查、也可能是别处触发的）。
+  // 🔴 快扫（/api/cx/signscan）在飞的时候不能收：它不算 CX.busy，收早了圈会闪一下。
+  if (SG.refreshing && !SG.qbusy && !(CX.busy || (CX.scan && CX.scan.state === 'scanning'))) {
+    SG.refreshing = false;
+  }
+
+  // 2026-11-30：签到这一页归宿主自己画，不再留插件接管位。
+  // 以前的「签到助手」插件已废弃，那一套连同兜底都拆掉了 ——
+  // 少一条接管路，就少一个「装了插件反而看不见新界面」的坑。
 
   // ① 还在读登录态
   if (CX.state === null) {
@@ -10553,8 +10605,11 @@ function signPaint() {
   }
 
   const all = signAll();
-  const live = all.filter(cxSignOpen);
-  const past = all.filter((it) => !cxSignOpen(it));
+  // 🔴 2026-11-30 用户：「已经签完到的就不要再显示在最顶上占位置了」。
+  //    正在签那一块只留**还没签**的；签掉的沉到下面「最近的签到」里，
+  //    结果一眼就能看见，又不用占着最显眼的位置。
+  const live = all.filter((it) => cxSignOpen(it) && !it.signed);
+  const past = all.filter((it) => !cxSignOpen(it) || it.signed);
   // 正在签的：最急的排最前（老师设的截止时间是唯一可信的边界）。
   // 算不出时间的（只有 startAt 那种）沉到最后，不跟「还剩 2 分钟」抢位置。
   live.sort((a, b) => {
@@ -10567,108 +10622,551 @@ function signPaint() {
 
   let h = '';
 
-  // 扫描中就直说在扫 —— 这一页是「现在有没有要签的」，用户最在意的就是新旧。
-  const sc = CX.scan;
-  if (sc && sc.state === 'scanning') {
-    h += '<div class="sg-scan"><i class="cx-dot"></i>正在看学习通' +
-      (sc.n ? ' · 第 ' + (sc.i || 0) + '/' + sc.n + ' 门' : '') + '…</div>';
+  // 顶部一行：左边扫码入口，右边一颗小刷新。
+  // 🔴 2026-12-01 用户：「这个刷新还是没有，不如直接在右边做一个刷新的小按钮」。
+  //    下拉那一套（整页下拽 / 顶上圆盘）不再要了 —— 看不见的交互等于没有。
+  //    刷新按钮只查签到（`sgQuickRefresh`），扫完那颗转着的箭头自己停下。
+  h += '<div class="sg-toprow">' +
+    '<button class="sg-scanentry" data-act="scanTop">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"' +
+      ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2' +
+      'M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M3 12h18"/></svg>' +
+    '<span>扫描签到二维码快速跳转</span></button>' +
+    '<button class="sg-rebtn' + (SG.refreshing ? ' on' : '') + '" data-act="refresh"' +
+      (SG.refreshing ? ' disabled' : '') + ' aria-label="刷新签到">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
+        ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>' +
+    '</button></div>';
+
+  // 2026-12-01 用户：「第一次检查签到的时候，签到界面应该也要有进度条，
+  // 第二次检查作业才没有」。所以这里有两种进度：
+  //   ① 快扫（点右边小刷新 / 进页面自动查）：CX.scan.sign 是它的进度；
+  //   ② 整轮扫描的第一段「先看签到」：phase 以「先看签到」开头时才显示。
+  // 第二段补作业 / 考试时这一页什么都不显示（那是学习通页的事）。
+  const sc = CX.scan || {};
+  const qp = sc.sign;
+  const prePhase = sc.state === 'scanning' &&
+    String(sc.phase || '').indexOf('先看签到') === 0;
+  if (SG.refreshing && qp && qp.n) {
+    h += sgProgHtml('正在查签到', qp.i, qp.n, qp.course);
+  } else if (SG.refreshing) {
+    h += '<div class="sg-scan">正在扫描…</div>';
+  } else if (prePhase && sc.n) {
+    h += sgProgHtml('先看签到', sc.i, sc.n, sc.course);
+  }
+
+  // 刚才那一签的结果：成了、没成都说一句，别让人点完像没反应。
+  if (SG.msg) {
+    h += '<div class="sg-msg' + (SG.msgBad ? ' bad' : '') + '">' + esc(SG.msg) +
+      (SG.retry ? '<button class="sg-msgbtn" data-act="gocx">去重连</button>' : '') + '</div>';
   }
 
   // ---- 正在签 ----
   if (live.length) {
-    h += live.map((it) => {
-      const min = cxMinLeft(it);
-      const left = (min != null && min >= 0) ? '还剩 ' + cxLeft(min) : '';
-      const nm = it.course || it.title || '签到';
-      // 副标题：标题不是「签到」时补上（签退/手势/二维码都说一声），
-      // 再给开始时间。不写「第几周」——学习通不给，编不出来。
-      const bits = [];
-      if (it.title && it.title !== nm) bits.push(it.title);
-      const when = cxSignWhen(it);
-      if (when) bits.push(when + ' 开始');
-      const u = String(it.url || '');
-      return '<div class="card sg-live">' +
-        '<div class="sg-live-hd"><i class="sg-dot"></i><b>正在签到</b>' +
-          (left ? '<span class="sg-left">' + esc(left) + '</span>' : '') +
-        '</div>' +
-        '<div class="sg-course">' + esc(nm) + '</div>' +
-        (bits.length ? '<div class="sg-meta">' + esc(bits.join(' · ')) + '</div>' : '') +
-        // 🔴 2026-11-28 U123：按钮文案**只有一种**「去签到」。
-        //    以前有地址写「去签到」、没地址写「打开学习通」，两张卡并排一行，
-        //    用户一眼看到两个名字，第一反应是「同一个东西为什么叫法不一样」。
-        //    两件的用户动作其实是同一个：我要去签这一场。所以字统一，
-        //    进不去的那张在按钮下面用一行浅灰小字交代「进去后自己点一下」。
-        (u
-          ? '<button class="btn primary block sg-go" data-url="' + escAttr(u) +
-            '" data-title="' + escAttr(nm) + '">去签到</button>'
-          // 快查拿到的行常常没有直达地址（它只问「有没有活动」，不回活动地址）。
-          : '<button class="btn primary block sg-go sg-go-cx">去签到</button>' +
-            '<p class="sg-hint">学习通没给这一场的入口，进去后自己点一下</p>') +
-        '</div>';
-    }).join('');
+    h += live.map(sgLiveHtml).join('');
   } else {
     h += '<div class="card sg-idle">' +
       '<b>现在没有要签的</b>' +
-      '<p class="cx-p">有老师发起签到时，这一页会立刻出现，学习页顶上也会提醒一下。</p>' +
+      '<p class="cx-p">老师发起签到后，这一页会自动出现，学习页顶上也会提醒。</p>' +
       '</div>';
   }
 
   // ---- 我签过什么 ----
   // 最多 30 条：这一页要看的是「最近」，不是账号历史全量。
+  // 头部就是那颗「收起 / 展开」：整行都能点，指哪儿都算。
   const cap = 30;
   h += '<div class="card sg-hist">' +
-    '<div class="sg-hd"><b>最近的签到</b>' +
-      (past.length > cap ? '<i>只列最近 ' + cap + ' 次</i>' : '') + '</div>' +
+    '<button class="sg-hd sg-fold" data-act="hist" aria-expanded="' +
+      (SG.histOpen ? 'true' : 'false') + '">' +
+      '<b>最近的签到</b>' +
+      (past.length > cap ? '<i>只列最近 ' + cap + ' 次</i>' : '') +
+      (SG.histOpen ? '' : '<i>已收起 ' + Math.min(past.length, cap) + ' 条</i>') +
+      '<svg class="sg-chev' + (SG.histOpen ? ' on' : '') + '" viewBox="0 0 24 24"' +
+        ' fill="none" stroke="currentColor" stroke-width="2"' +
+        ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M6 9l6 6 6-6"/></svg>' +
+    '</button>' +
     (past.length
-      ? '<div class="cx-srows">' +
-        past.slice(0, cap).map((it) => cxSignRowHtml(it, true)).join('') + '</div>'
+      ? (SG.histOpen
+          ? '<div class="cx-srows">' +
+            past.slice(0, cap).map((it) => cxSignRowHtml(it, true)).join('') + '</div>'
+          : '')
       : '<p class="cx-p">还没有签到记录。这学期第一节有签到的课之后，这里就会出现。</p>') +
     '</div>';
 
-  // 「重新查一次」：签到是时效性最强的数据，得有一个手动出口。
-  // 平时进来会自动对一次（30 分钟阈值），这里只给「我就要现在看」的时候用。
-  h += '<button class="sg-refresh" id="sgRefresh">重新查一次</button>';
+  h += '<p class="sg-foot">这一页只做扫码签到；手势、签到码、位置、拍照都在学习通里点。</p>';
 
   box.innerHTML = h;
-
-  const rf = $('sgRefresh');
-  if (rf) {
-    rf.addEventListener('click', () => {
-      if (CX.busy || (CX.scan && CX.scan.state === 'scanning')) {
-        toast('正在查，等它出来');
-        return;
-      }
-      cxScanStart(true, true);
-    });
-  }
+  sgSyncQr(box);
 }
 
-/* 「去签到」按钮：和签到卡里那一行同一个去处 —— App 内打开学习通原页。
- * 🔴 只负责把人送过去，签是他自己按的。 */
+/* ================= 签到页：App 内只做扫码签到（2026-12-01） =================
+ *
+ * 参考 ChaoxingSignFaker 的检查口径：活动列表只留 type 2（签到）/74（签退）、
+ * status=1 且 startTime+20min 还没过的那几场；签到类型认数字 otherId
+ * （0 拍照 / 2 二维码 / 3 手势 / 4 位置 / 5 签到码），不靠标题猜 —— 改一个字就签错。
+ *
+ * 🔴 2026-12-01 用户：「把手势签到删了，普通签到也不要，除了扫码签到，
+ *    其他全都跳转学习通软件」。所以这一页在 App 内只剩一支：二维码。
+ *    其余四类（拍照 / 手势 / 位置 / 签到码）一律开学习通原页，不代签、不造假位置。
+ */
+
+// 这一页只做一支：二维码扫码签到。别的类型一律开学习通原页
+// （2026-12-01 用户：「把手势签到删了，普通签到也不要，除了扫码签到，其他全都跳转学习通」）。
+const SG_TYPE_NAME = { '0': '拍照签到', '2': '二维码签到', '3': '手势签到',
+                       '4': '位置签到', '5': '签到码签到' };
+const SG_JT_HINT = {
+  '0': '拍照签到要传照片，在学习通里拍一张',
+  '3': '手势签到要照着老师画的线，在学习通里画',
+  '4': '位置签到要用手机定位，在学习通里点一下',
+  '5': '签到码签到要输老师报的数字，在学习通里输'
+};
+const SG = {
+  busy: '',      // 正在签的那一场（key）
+  msg: '',       // 最近一条结果
+  msgBad: false,
+  retry: 0,      // 结果条要不要挂「去重连」
+  meta: {},      // 活动 key → 类型 / ext
+  metaErr: {},   // 活动 key → 拉详情失败的原因
+  qr: '',        // 二维码原文（粘贴或扫到的）
+  refreshing: false,  // 正在查签到 —— 右边那颗小按钮转着、顶上说「正在扫描」
+  qbusy: false,       // 「只看签到」那一趟在飞（不算 CX.busy，不能提前收圈）
+  histOpen: true      // 「最近的签到」展开着没
+};
+try { SG.histOpen = store.get('zt.sgHistOpen', true) !== false; } catch (e) {}
+
+/** 一场签到的稳定 key。和上面 signAll 去重用的是同一把。 */
+function sgKeyOf(it) {
+  try { return cxSignKey(it); } catch (e) { return String((it && it.title) || ''); }
+}
+
+/** 查签到的进度条（2026-12-01）。i 是 0 基的「正在查第几门」。
+ *  🔴 宽度至少给 4%：第 1 门时纯 0% 看着像没动。 */
+function sgProgHtml(label, i, n, course) {
+  const cur = Math.min(n, i + 1);
+  const pct = Math.max(4, Math.min(100, Math.round((i / n) * 100)));
+  return '<div class="sg-prog">' +
+    '<div class="sg-prog-t"><b>' + esc(label) + ' · 第 ' + cur + '/' + n + ' 门</b>' +
+    (course ? '<span>' + esc(course) + '</span>' : '') + '</div>' +
+    '<div class="sg-prog-bar"><i style="width:' + pct + '%"></i></div>' +
+    '</div>';
+}
+
+function sgFind(k) {
+  const all = signAll();
+  for (let i = 0; i < all.length; i++) {
+    if (sgKeyOf(all[i]) === k) return all[i];
+  }
+  return null;
+}
+
+/** 从活动地址里抠 courseId / classId / activeId / fid。 */
+function sgIds(it) {
+  const u = String((it && it.url) || '');
+  const pick = (k) => {
+    const m = new RegExp('[?&]' + k + '=([^&]*)').exec(u);
+    return m ? decodeURIComponent(m[1]) : '';
+  };
+  return {
+    courseId: pick('courseId') || pick('courseid'),
+    classId: pick('classId') || pick('clazzid'),
+    activeId: pick('activeId') || String((it && it.aid) || ''),
+    fid: pick('fid')
+  };
+}
+
+function sgTypeName(it) {
+  const m = SG.meta[sgKeyOf(it)];
+  if (m && SG_TYPE_NAME[m.otherId]) return SG_TYPE_NAME[m.otherId];
+  const t = String((it && it.title) || '');
+  if (t && t !== '签到') return t;
+  return (it && it.kindName) ? String(it.kindName) : '签到';
+}
+
+/** 一张「正在签到」的卡。按钮说什么，取决于这一场是哪种签到。 */
+function sgLiveHtml(it) {
+  const k = sgKeyOf(it);
+  const meta = SG.meta[k];
+  const err = SG.metaErr[k];
+  const busy = SG.busy === k;
+  const min = cxMinLeft(it);
+  const left = (min != null && min >= 0) ? '还剩 ' + cxLeft(min) : '';
+  const nm = it.course || it.title || '签到';
+  const bits = [sgTypeName(it)];
+  const when = cxSignWhen(it);
+  if (when) bits.push(when + ' 开始');
+
+  let h = '<div class="card sg-live">' +
+    '<div class="sg-live-hd"><i class="sg-dot"></i><b>正在签到</b>' +
+      (left ? '<span class="sg-left">' + esc(left) + '</span>' : '') +
+    '</div>' +
+    '<div class="sg-course">' + esc(nm) + '</div>' +
+    '<div class="sg-meta">' + esc(bits.join(' · ')) + '</div>';
+
+  if (busy) return h + '<button class="btn primary block sg-go" disabled>正在签…</button></div>';
+
+  // 还不知道类型：先让人点，点了去问一次活动详情（不在这儿瞎猜）。
+  if (!meta) {
+    return h + '<button class="btn primary block sg-go" data-act="meta" data-k="' +
+      escAttr(k) + '">去签到</button>' +
+      (err ? '<p class="sg-hint">' + esc(err) + '</p>' : '') + '</div>';
+  }
+  // 只有二维码这一支留在 App 里签；别的全去学习通
+  // （2026-12-01 用户：「除了扫码签到，其他全都跳转学习通软件」）。
+  if (meta.otherId === '2') return h + sgQrPanel(it, k) + '</div>';
+  return h + '<button class="btn primary block sg-go" data-act="web" data-k="' +
+    escAttr(k) + '">去学习通</button>' +
+    '<p class="sg-hint">' + esc(SG_JT_HINT[meta.otherId] ||
+      (sgTypeName(it) + '要在学习通里签，这一页只做扫码签到')) + '</p></div>';
+}
+
+/** 二维码那一支：扫老师屏幕上的码，或者把码里的文字粘进来。 */
+function sgQrPanel(it, k) {
+  return '<div class="sg-panel">' +
+    '<p class="sg-tip">扫老师屏幕上那个码，或者把码里的文字粘进来。</p>' +
+    '<div class="sg-btns">' +
+      '<button class="btn primary" data-act="scan" data-k="' + escAttr(k) + '">扫一扫</button>' +
+      '<button class="btn" data-act="paste" data-k="' + escAttr(k) + '">粘贴</button>' +
+    '</div>' +
+    '<label class="sg-f"><span>二维码内容</span>' +
+      '<input class="sg-in" data-f="qr" value="' + escAttr(SG.qr) + '" placeholder="SIGNIN:aid=…">' +
+    '</label>' +
+    '<button class="btn primary block" data-act="signqr" data-k="' + escAttr(k) + '">二维码签到</button>' +
+  '</div>';
+}
+
+/** 画完把输入框里那份和状态对齐（重画不能把用户粘好的码弄丢）。 */
+function sgSyncQr(box) {
+  const f = box.querySelector('[data-f="qr"]');
+  if (f && f.value !== SG.qr) f.value = SG.qr;
+}
+
+/** 问一次这一场是哪种签到。拿到类型才能决定「直接签」还是「去学习通」。 */
+async function sgMeta(it, force) {
+  const k = sgKeyOf(it);
+  if (!force && SG.meta[k]) return SG.meta[k];
+  const ids = sgIds(it);
+  if (!ids.courseId || !ids.classId || !ids.activeId) {
+    SG.metaErr[k] = '这一场缺课程号，进学习通里自己点一下';
+    return null;
+  }
+  let r = null;
+  try {
+    r = await window.NativeApi.handle('/api/cx/signinfo', {
+      courseId: ids.courseId, classId: ids.classId,
+      activeId: ids.activeId, fid: ids.fid
+    });
+  } catch (e) {
+    SG.metaErr[k] = '问不到这一场的详情，稍后再试';
+    return null;
+  }
+  if (r && r.ok) {
+    SG.meta[k] = r;
+    delete SG.metaErr[k];
+    return r;
+  }
+  SG.metaErr[k] = (r && r.error) || '拿不到活动详情';
+  if (r && r.needLogin) SG.retry = 1;
+  return null;
+}
+
+/** 真签。extra 里放二维码带的 enc / code。 */
+async function sgSign(it, extra) {
+  const k = sgKeyOf(it);
+  if (SG.busy) { toast('上一场还在签，等一下'); return; }
+  const meta = SG.meta[k];
+  if (!meta) { toast('还在读这一场的信息，等一下'); return; }
+  SG.busy = k; SG.msg = ''; SG.retry = 0;
+  signPaint();
+  let r = null;
+  try {
+    r = await window.NativeApi.handle('/api/cx/sign', {
+      courseId: meta.courseId, classId: meta.classId, activeId: meta.activeId,
+      fid: meta.fid, otherId: meta.otherId, ext: meta.ext,
+      code: (extra && extra.code) || '', enc: (extra && extra.enc) || ''
+    });
+  } catch (e) {
+    SG.busy = '';
+    SG.msg = '这次没签上：' + ((e && e.message) || e);
+    SG.msgBad = true;
+    signPaint();
+    return;
+  }
+  SG.busy = '';
+  if (r && r.ok) {
+    SG.msg = '签到成功 · ' + (it.course || it.title || '');
+    SG.msgBad = false;
+    toast('签到成功');
+    sgQuickRefresh(true);           // 刚签完必须重查一眼，不然卡上还挂着「正在签」
+    signPaint();
+    return;
+  }
+  // 结果怎么讲：先看学习通给的 kind（那几种能说成人话），再退回它自己的原话。
+  SG.msg = ({ needqr: '这场要扫二维码，扫一下或者把码里的文字粘进来',
+              signed: '这场已经签过了',
+              expired: '这场签到已经结束了',
+              dev: '学习通说这台设备已经签过了',
+              deny: '这场你没有权限（不在这个班？）',
+              gone: '这场在学习通里找不到了，可能已经结束',
+              face: '这场要人脸识别，去学习通里自己过一下',
+              cap: '要先过滑块验证，去学习通里签一下',
+              auth: '学习通登录态过期了，去「学习通」那一页重连',
+              net: '请求没发出去，检查一下网络' }[r && r.kind]) ||
+           (r && (r.error || r.msg)) || '没签上，稍后再试';
+  SG.msgBad = true;
+  if (r && r.needLogin) SG.retry = 1;
+  signPaint();
+}
+
+/** 只查签到的一次快扫：一门课一个请求，几秒钟就能把「现在有没有要签的」刷出来。
+ *  🔴 2026-11-30 用户：「检查的速度还是太慢了」。签到页只关心签到，
+ *     没必要每次都把几十门课的作业和考试一起拖一遍（那是全量扫描的活）。
+ *  结果写回本机缓存（native 侧已经并好），所以之后整轮扫描 / 别的页看到的也是这份。 */
+function sgActiveNames() {
+  try { return cxActiveNames(); } catch (e) { return null; }
+}
+
+async function sgQuickRefresh() {
+  if (SG.busy) return false;
+  SG.qbusy = true;
+  SG.refreshing = true;
+  signPaint();                        // 右边那颗小按钮立刻转起来 + 「正在扫描」
+  // 2026-12-01：快扫没有整轮那种轮询，进度得自己来取 ——
+  // 每 600ms 读一次状态（/api/cx/todo 只读内存，不发网络请求），
+  // 把「第几门 / 一共几门」画出来。查完就停。
+  const tick = setInterval(async () => {
+    if (!SG.qbusy) { clearInterval(tick); return; }
+    try {
+      const t = await api('/api/cx/todo');
+      if (t && t.scan) CX.scan = t.scan;
+    } catch (e) { /* 读不到就沿用上一格 */ }
+    if (SG.qbusy && CFG.examView === 'sign') signPaint();
+  }, 600);
+  let r = null;
+  try {
+    r = await window.NativeApi.handle('/api/cx/signscan', {
+      activeNames: sgActiveNames(),
+      semester: (DATA && DATA.semester) || '',
+      skip: cxSkipKeys(), allowOld: cxAllowOldKeys()
+    });
+  } catch (e) { r = null; }
+  clearInterval(tick);
+  SG.qbusy = false;
+  SG.refreshing = false;
+  if (r && r.ok && Array.isArray(r.signs)) {
+    if (!CX.data) CX.data = { at: 0, items: [], signs: [] };
+    CX.data.signs = r.signs;
+    CX.data.at = r.at || Math.floor(Date.now() / 1000);
+    // 2026-12-01 用户：「我都重新检查了还显示我过期」——
+    // 查成了就把上一次的失败横幅收掉。只收失败的（msgBad），
+    // 「签好了」那种成功提示留着，别把刚签完的反馈也抹了。
+    if (SG.msgBad) { SG.msg = ''; SG.msgBad = false; SG.retry = 0; }
+    signPaint();
+    return true;
+  }
+  if (r && r.needLogin) {
+    SG.msg = '学习通登录态过期了，去「学习通」那一页重连';
+    SG.msgBad = true; SG.retry = 1;
+  } else {
+    SG.msg = (r && r.error) || '这次没查成，检查一下网络';
+    SG.msgBad = true;
+  }
+  signPaint();
+  return false;
+}
+
+/** 借宿主的取景框扫一次，解出来的原文交给 cb。 */
+function sgScanOpen(cb) {
+  if (!window.wtScanOpen || !$('wtScan')) return false;
+  WT_SCAN.onText = cb;
+  try { wtScanOpen(); return true; } catch (e) { return false; }
+}
+
+/** 二维码原文 → {aid, c, enc}。认不出就报「这不是签到码」，不瞎猜。 */
+function sgParseQr(text) {
+  const raw = String(text || '').trim();
+  if (!raw) throw new Error('没读到二维码内容');
+  const out = { aid: '', c: '', enc: '' };
+  if (raw.indexOf('SIGNIN:') === 0) {
+    raw.slice(7).split('&').forEach((kv) => {
+      const i = kv.indexOf('=');
+      if (i < 0) return;
+      const k = kv.slice(0, i).trim().toLowerCase();
+      const v = kv.slice(i + 1).trim();
+      if (k === 'aid' || k === 'id') out.aid = v;
+      else if (k === 'c' || k === 'code') out.c = v;
+      else if (k === 'enc') out.enc = v;
+    });
+  } else {
+    const q = raw.indexOf('?') >= 0 ? raw.slice(raw.indexOf('?') + 1) : '';
+    q.split('&').forEach((kv) => {
+      const i = kv.indexOf('=');
+      if (i < 0) return;
+      const k = kv.slice(0, i).toLowerCase();
+      const v = decodeURIComponent(kv.slice(i + 1));
+      if (k === 'enc') out.enc = v;
+      else if (k === 'id' || k === 'aid') out.aid = v;
+      else if (k === 'c') out.c = v;
+    });
+  }
+  if (!out.enc && !out.c) throw new Error('这不是签到码');
+  return out;
+}
+
+/** 扫到码之后：按 aid 认出那一场，再带上 enc/code 直接签。 */
+async function sgQrFlow(text, it) {
+  let q = null;
+  try { q = sgParseQr(text); } catch (e) {
+    SG.msg = e.message; SG.msgBad = true; signPaint(); return;
+  }
+  if (!it) {
+    const live = signAll().filter(cxSignOpen);
+    for (let i = 0; i < live.length && !it; i++) {
+      const ids = sgIds(live[i]);
+      if (q.aid && String(ids.activeId) === String(q.aid)) it = live[i];
+    }
+  }
+  if (!it) {
+    SG.msg = '没找到这场签到，看看是不是已经结束了';
+    SG.msgBad = true; signPaint(); return;
+  }
+  const meta = await sgMeta(it);
+  if (!meta) { signPaint(); return; }
+  // 码里的 aid 和列表里的对不上时，以码为准（老师换过场次是常有的事）
+  if (q.aid && String(q.aid) !== String(meta.activeId)) meta.activeId = String(q.aid);
+  SG.qr = String(text || '').trim();
+  sgSign(it, { enc: q.enc || '', code: q.c || '' });
+}
+
+/** 点开学习通原页（老版本 App / 网页版没有内置浏览时兜底）。 */
+function sgOpenWeb(url, title) {
+  const api = window.NativeApi;
+  if (api && typeof api.openWeb === 'function') {
+    api.openWeb(url, title || '签到', false);
+    return;
+  }
+  toast('这个版本的 App 打不开内置网页，请更新后再试');
+}
+
+/** 「签到」这一页的动作表。按钮都走 data-act，一个监听器全接住。 */
+const SG_ACT = {
+  gocx() {
+    if (exOn().indexOf('cx') < 0) {
+      const cur = exOn().slice();
+      cur.push('cx');
+      CFG.exWidgets = EX_VIEWS.filter((k) => cur.indexOf(k) >= 0);
+      store.set(KEY.settings, CFG);
+    }
+    setExamView('cx');
+  },
+  /* 「去签到」：先问一次这一场是哪种签到。
+   * 🔴 2026-12-01 用户：「除了扫码签到，其他全都跳转学习通软件」。
+   *    所以这里只有两个结局：二维码 ⇒ 当场展开扫码面板；别的一律开学习通。
+   *    不再有「普通签到直接签」那一条了。 */
+  async meta(el) {
+    const k = el.getAttribute('data-k');
+    const it = sgFind(k);
+    if (!it) { SG.msg = '这一场已经不在了，点右上角刷新一下'; SG.msgBad = true; signPaint(); return; }
+    if (SG.busy) { toast('上一场还在签，等一下'); return; }
+    SG.busy = k; SG.msg = ''; signPaint();
+    const meta = await sgMeta(it);
+    SG.busy = '';
+    if (!meta) {
+      // 问不到详情：有地址就送进那一场，没地址就送进学习通首页，别把人堵在这一页上。
+      const u = String(it.url || CX_HOME);
+      SG.msg = '这一场问不到详情，已打开学习通，进去自己点一下';
+      signPaint();
+      sgOpenWeb(u, it.course || it.title || '签到');
+      signPaint();
+      return;
+    }
+    if (meta.otherId === '2') {
+      signPaint();
+      toast('这场要扫二维码，扫一下或者把码里的文字粘进来');
+      return;
+    }
+    signPaint();
+    sgOpenWeb(String(it.url || CX_HOME), it.course || it.title || '签到');
+  },
+  /* 不在 App 内签的：开学习通原页，由他在那儿点。 */
+  web(el) {
+    const it = sgFind(el.getAttribute('data-k'));
+    if (!it) return;
+    sgOpenWeb(String(it.url || CX_HOME), it.course || it.title || '签到');
+  },
+  /* 右上角那颗刷新：只查签到，扫完自己停。 */
+  refresh() {
+    if (SG.refreshing) return;
+    sgQuickRefresh();
+  },
+  /* 二维码：先看输入框里那份（用户可能刚粘进来）。 */
+  signqr(el) {
+    const it = sgFind(el.getAttribute('data-k'));
+    if (!it) { SG.msg = '这一场已经不在了，点右上角刷新一下'; SG.msgBad = true; signPaint(); return; }
+    const box = $('cxSignBody');
+    const f = box ? box.querySelector('[data-f="qr"]') : null;
+    if (f) SG.qr = String(f.value || '').trim();
+    if (!SG.qr) { SG.msg = '先扫码，或者把码里的文字粘进来'; SG.msgBad = true; signPaint(); return; }
+    sgQrFlow(SG.qr, it);
+  },
+  scan(el) {
+    const it = sgFind(el.getAttribute('data-k'));
+    if (!it) return;
+    if (!sgScanOpen((text) => { SG.qr = String(text || '').trim(); sgQrFlow(SG.qr, it); })) {
+      SG.msg = '这台设备打不开相机，用「粘贴」那条路'; SG.msgBad = true; signPaint();
+    }
+  },
+  /* 顶部入口：扫完按 aid 找那一场，找到就签。 */
+  scanTop() {
+    if (!sgScanOpen((text) => { sgQrFlow(String(text || ''), null); })) {
+      toast('这台设备打不开相机');
+    }
+  },
+  /* 「最近的签到」收起 / 展开。 */
+  hist() {
+    SG.histOpen = !SG.histOpen;
+    try { store.set('zt.sgHistOpen', SG.histOpen); } catch (e) {}
+    signPaint();
+  },
+  paste(el) {
+    const box = $('cxSignBody');
+    const f = box ? box.querySelector('[data-f="qr"]') : null;
+    const done = (t) => {
+      const v = String(t || '').trim();
+      if (!v) return false;
+      SG.qr = v;
+      if (f) f.value = v;
+      return true;
+    };
+    const nav = window.navigator;
+    if (nav && nav.clipboard && typeof nav.clipboard.readText === 'function') {
+      nav.clipboard.readText().then((t) => {
+        if (!done(t)) { if (f) f.focus(); toast('剪贴板是空的，长按输入框粘贴'); }
+      }, () => { if (f) f.focus(); toast('读不到剪贴板，长按输入框粘贴'); });
+      return;
+    }
+    if (f) f.focus();
+  }
+};
+
+/* 一个监听器接住整页的按钮；再挂下拉刷新和输入框。
+ * 🔴 只绑一次（dataset 记着）—— 每次重画都绑会在点一下时跑好几遍动作。 */
 if ($('cxSignBody') && !$('cxSignBody').dataset.sgBound) {
-  $('cxSignBody').dataset.sgBound = '1';
-  $('cxSignBody').addEventListener('click', (e) => {
-    if (!e.target || !e.target.closest) return;
-    // 没有直达地址的那一场（快查回来的行就没带）。按钮文字一样是「去签到」，
-    // 只是落到学习通原页：学习通列表里那颗「签到」药丸已经撤了（U122），
-    // 不能把人送回一个已经没有签到的列表。
-    if (e.target.closest('.sg-go-cx')) {
-      if (window.NativeApi && typeof window.NativeApi.openWeb === 'function') {
-        window.NativeApi.openWeb(CX_HOME, '学习通', false);
-        return;
-      }
-      toast('这个版本的 App 打不开内置网页，请更新后再试');
-      return;
-    }
-    const b = e.target.closest('.sg-go[data-url]');
+  const sgb = $('cxSignBody');
+  sgb.dataset.sgBound = '1';
+  sgb.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
     if (!b) return;
-    const u = b.getAttribute('data-url');
-    if (!u) return;
-    if (window.NativeApi && typeof window.NativeApi.openWeb === 'function') {
-      window.NativeApi.openWeb(u, b.getAttribute('data-title') || '签到', false);
-      return;
-    }
-    toast('这个版本的 App 打不开内置网页，请更新后再试');
+    const fn = SG_ACT[b.getAttribute('data-act')];
+    if (!fn) return;
+    e.preventDefault();
+    fn(b);
+  });
+  sgb.addEventListener('input', (e) => {
+    const f = e.target && e.target.getAttribute ? e.target.getAttribute('data-f') : '';
+    if (f === 'qr') SG.qr = String(e.target.value || '').trim();
   });
 }
 
@@ -12665,12 +13163,6 @@ function cxPaintTodo() {
     html += '<div class="cx-list cx-list-page">' +
       shownItems.map((it) => cxItemHtml(it, true, showKind)).join('') + '</div>';
   }
-  // 「还有 N 条」：说了还剩几条，而不是只说「展开」—— 数字让人知道
-  // 后面是 2 条还是 20 条，值不值得点。
-  if (items.length > shownItems.length) {
-    html += '<button class="cx-more" id="cxMore">还有 ' +
-      (items.length - shownItems.length) + ' 条没显示</button>';
-  }
 
   // 🔴 2026-11-24 U68：「调整已完成/已读的位置，减少当前区域占用」。
   //     原来两颗各占一整行、各 44px，中间还夹着空列表提示，孤零零挂在页面中间。
@@ -12684,6 +13176,15 @@ function cxPaintTodo() {
     if (!doneLineOpen) return;
     html += '</div>'; doneLineOpen = false;
   };
+  // 「还有 N 条」也进这一排（2026-11-30）：原来它自己占一整行 44px，
+  //    卡片和「已完成」中间被它隔开，看着像两条互不相干的东西挂在页面中间。
+  //    并进同一排后，一排胶囊紧跟卡片，和正式版那一排一个位置。
+  //    数字仍然说出来 ——「还有 14 条」比光说「展开」有用，能判断值不值得点。
+  if (items.length > shownItems.length) {
+    openDoneLine();
+    html += '<button class="cx-more" id="cxMore">还有 ' +
+      (items.length - shownItems.length) + ' 条没显示</button>';
+  }
   // ---- 已完成的那一批（2026-11-09）----
   // 用户要「每个作业和随堂练习旁边都有已完成 / 未完成」。待办里天生只有
   // 未完成的，做完的那些被 open_items 滤掉了 —— 不在这里摆出来，
@@ -12833,6 +13334,52 @@ function cxSkipToggle(key, on) {
   store.set(KEY.settings, CFG);
 }
 
+/* 往届课：名字开头的学年比今年早（26 年 ⇒ 25/24/23/22，四位写法「2025…」也认）。
+ * 🔴 只认开头，不认中间 —— 「大学英语25周年」那种不该被当成往届课。
+ *    和 native.js 的 cxOldYearPrefixes 同口径，那边扫、这边画。 */
+function cxOldYearPrefixes() {
+  const y = new Date().getFullYear();
+  const out = [];
+  for (let i = 1; i <= 4; i++) {
+    const yy = y - i;
+    if (yy < 2000) continue;
+    if (yy % 100 >= 10) out.push(String(yy % 100).padStart(2, '0'));
+    out.push(String(yy));
+  }
+  return out;
+}
+
+function cxIsOldCourseName(name) {
+  const n = String(name || '').replace(/^\s+/, '');
+  if (!n) return false;
+  return cxOldYearPrefixes().some((p) => n.indexOf(p) === 0);
+}
+
+/** 用户手动「照常检查」的往届课（"courseId:classId"）。 */
+function cxAllowOldKeys() {
+  return Array.isArray(CFG.cxAllowOld) ? CFG.cxAllowOld : [];
+}
+
+function cxAllowOldHas(key) {
+  return cxAllowOldKeys().indexOf(String(key)) >= 0;
+}
+
+function cxAllowOldToggle(key, on) {
+  const k = String(key);
+  const arr = cxAllowOldKeys().slice();
+  const i = arr.indexOf(k);
+  if (on && i < 0) arr.push(k);
+  if (!on && i >= 0) arr.splice(i, 1);
+  CFG.cxAllowOld = arr;
+  store.set(KEY.settings, CFG);
+}
+
+/** 这一门现在到底查不查。显式屏蔽优先；往届课默认算屏蔽，点开过的除外。 */
+function cxCourseOff(key, name) {
+  if (cxSkipHas(key)) return true;
+  return cxIsOldCourseName(name) && !cxAllowOldHas(key);
+}
+
 /** 「已屏蔽 N 门课 · 屏蔽设置」那一行。
  *  🔴 一直显示（只要查过）：用户要的是「一个能点的屏蔽按钮」，
  *     只在有往期课时才冒出来，他会以为这功能不存在。
@@ -12840,13 +13387,30 @@ function cxSkipToggle(key, on) {
  *  直接给一句「检查太慢？」当入口 —— 那才是点它的人心里的问题。 */
 function cxSkipEntryHtml(d) {
   if (!d) return '';
-  const off = cxSkipKeys().length;
+  const off = cxCourseOffCount(d);
   const label = off ? '已屏蔽 ' + off + ' 门课' : '检查太慢？';
   return '<button class="cx-skipentry" id="cxSkipSet">' +
     '<span>' + label + '</span>' +
     '<span class="cx-skipgo">屏蔽课程' +
       '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>' +
     '</button>';
+}
+
+/** 现在一共几门课不查（显式屏蔽 + 往届默认屏蔽，去掉重叠和已点开的）。 */
+function cxCourseOffCount(d) {
+  const all = Array.isArray(d && d.allCourses) ? d.allCourses : [];
+  let n = 0;
+  const seen = {};
+  all.forEach((c) => {
+    if (!c) return;
+    const key = String(c.courseId) + ':' + String(c.classId);
+    if (seen[key]) return;
+    seen[key] = 1;
+    if (cxCourseOff(key, c.course)) n++;
+  });
+  // 还没扫过（没有 allCourses）时，只能数显式屏蔽的那份。
+  if (!all.length) return cxSkipKeys().length;
+  return n;
 }
 
 /** 屏蔽弹层：**列出全部教学班**，一行一个开关。
@@ -12886,19 +13450,24 @@ function openCxSkipSheet() {
     const key = String(c.courseId) + ':' + String(c.classId);
     if (seen[key]) return;
     seen[key] = 1;
-    list.push({ key: key, name: String(c.course || '（没名字）') });
+    const name = String(c.course || '（没名字）');
+    list.push({ key: key, name: name, old: cxIsOldCourseName(name) });
   });
+  // 顺序照课程列表原本的排布（新的在上面），不把往届单独挑到前面。
+  const oldN = list.filter((x) => x.old && cxCourseOff(x.key, x.name)).length;
 
   $('sheetBody').innerHTML =
     '<div class="sh-title">屏蔽课程</div>' +
-    '<div class="sh-sub">标记的课不再检查作业和签到。</div>' +
+    '<div class="sh-sub">往届课默认不查' + (oldN ? '（现在挡着 ' + oldN + ' 门）' : '') +
+      '，开关关掉的照常检查。</div>' +
     '<div class="setrows cx-skiplist">' +
       list.map((x) =>
         '<div class="setrow">' +
           '<span class="sk">' + esc(x.name) + '</span>' +
-          '<button class="switch' + (cxSkipHas(x.key) ? ' on' : '') + '" ' +
-            'data-skip="' + escAttr(x.key) + '" role="switch" ' +
-            'aria-checked="' + (cxSkipHas(x.key) ? 'true' : 'false') + '" ' +
+          '<button class="switch' + (cxCourseOff(x.key, x.name) ? ' on' : '') + '" ' +
+            'data-skip="' + escAttr(x.key) + '" data-old="' + (x.old ? '1' : '0') + '" ' +
+            'role="switch" ' +
+            'aria-checked="' + (cxCourseOff(x.key, x.name) ? 'true' : 'false') + '" ' +
             'aria-label="屏蔽 ' + escAttr(x.name) + '"></button>' +
         '</div>').join('') +
     '</div>';
@@ -12907,7 +13476,17 @@ function openCxSkipSheet() {
   $('sheetBody').querySelectorAll('[data-skip]').forEach((b) => {
     b.addEventListener('click', () => {
       const off = b.getAttribute('aria-checked') === 'true';
-      cxSkipToggle(b.dataset.skip, !off);
+      const key = b.dataset.skip;
+      const isOld = b.getAttribute('data-old') === '1';
+      // 关掉（照常检查）：显式屏蔽名单里删掉；往届的再记一笔「这门口已开」，否则下轮又被年份规则挡回去。
+      if (off) {
+        cxSkipToggle(key, false);
+        if (isOld) cxAllowOldToggle(key, true);
+      } else {
+        // 打开（不再检查）：进显式屏蔽名单；往届的那条「已开」记录同时抹掉。
+        cxSkipToggle(key, true);
+        if (isOld) cxAllowOldToggle(key, false);
+      }
       b.classList.toggle('on', !off);
       b.setAttribute('aria-checked', off ? 'false' : 'true');
       // 头部那行「已屏蔽 N 门」跟着变（重画的是 #cxBody，不碰这个弹层）
@@ -12946,6 +13525,8 @@ async function cxScanStart(manual, force, auto) {
                                           // 被用户屏蔽的课（往期为主）。后端直接跳过，
                                           // 一个请求都不发 —— 这是「扫得慢」的主要来源。
                                           skip: cxSkipKeys(),
+                                          // 往届课默认不查；用户点开的那几门在这儿，后端不会再挡。
+                                          allowOld: cxAllowOldKeys(),
                                           // 教务给的当前学期。后端拿它判「学习通这个班
                                           // 是不是别的学期开的」—— 课名只能说明是同一门课，
                                           // 说明不了是不是这个学期的。
@@ -13053,6 +13634,8 @@ async function cxPoll() {
       // 会把整份列表都说成「新查到」—— 那正是 cxDiffNew 要挡的事。
       CX.newKeys = cxDiffNew(CX.prevData, CX.data);
       CX.autoFailAt = 0;
+      // 整轮查成了 ⇒ 会话是活的。签到页若还挂着上一次的「登录态过期」，收掉。
+      if (SG.msgBad && SG.retry) { SG.msg = ''; SG.msgBad = false; SG.retry = 0; }
       diagSet('cx', true, '查完 ' + ((CX.data && CX.data.items && CX.data.items.length) || 0) + ' 条');
       // 刚扫完这一份才是最新的：存进去，课表刻度和两小时前的提醒立刻跟上
       // （`done` 之后 cxStopPoll 不再轮询，这里只会跑一次）。
@@ -13825,6 +14408,32 @@ const ABOUT_QQ = '1135309695';
  * 文案是正常软件话术，一句一件事，不写接口 / 版本号机制这类内部说法。
  */
 const BUILTIN_CHANGELOG = [
+  { v: '1.0.8', date: '2026-12-01', groups: [
+      { t: '签到', items: [
+          '这一页只能扫码签到；手势、签到码、位置、拍照都在学习通里签',
+          '顶上左边扫码，右边小刷新，点一下只重查签到，列表原地不动',
+          '签过的挪进「最近的签到」；往届课默认不查，想查哪门去「屏蔽课程」打开'
+      ]},
+      { t: '提醒', items: [
+          '签到、上课前、作业和考试都在后台提醒，App 关着也响',
+          '同一场签到只提醒一次'
+      ]},
+      { t: '插件市场', items: [
+          '多了「我的插件」，连不上 GitHub 也看得见、删得掉',
+          '详情能看作者写的「这次更新了什么」'
+      ]},
+      { t: '学习助手', items: [
+          '能直接问这周要交什么作业，读本机已扫到的结果，不用再跑一遍',
+          '输入框上方三颗快捷问句，点一下就发',
+          '设置页能换服务商的地址、模型和思考程度',
+          '出错留诊断日志，关于页可一键复制'
+      ]},
+      { t: '速度', items: [
+          '签到这一页只查签到，几秒就回来',
+          '整轮检查两路并行，先过完签到再补作业；撞上限流会自动停手',
+          '检查间隔固定 20 分钟'
+      ]}
+  ]},
   { v: '1.0.6', date: '2026-11-29', groups: [
       { t: '插件市场更省事', items: [
           '插件详情里的截图能看清了：按屏幕高度铺满，横着滑，下面写着「第几张 / 共几张」',
@@ -14041,6 +14650,12 @@ function openAboutSheet() {
         '</span>' +
       '</div>' +
       '<div class="about-hint">交流反馈，加群备注「酱菜通」</div>' +
+      // 崩溃留痕（#7）：一键把版本 / 机型 / 最近日志 / 原生崩溃堆栈复制走，
+      // 用户粘到 QQ 群就是完整现场，不用再拿截图猜。
+      '<button type="button" class="about-row" id="aboutDiagBtn">' +
+        '<span class="ak">复制诊断信息</span>' +
+        '<span class="about-arrow" aria-hidden="true">›</span>' +
+      '</button>' +
     '</div>' +
     starHtml;
   $('sheetMask').hidden = false;
@@ -14058,6 +14673,11 @@ function openAboutSheet() {
   if (qq) qq.addEventListener('click', () => {
     if (wtCopy(ABOUT_QQ)) toast('群号已复制');
     else toast('群号是 ' + ABOUT_QQ);
+  });
+  const diag = $('aboutDiagBtn');
+  if (diag) diag.addEventListener('click', () => {
+    if (wtCopy(diagText())) toast('诊断信息已复制，粘到 QQ 群即可');
+    else toast('复制失败，请重试');
   });
   const join = $('fbQqJoin');
   if (join) join.addEventListener('click', () => {
@@ -21259,7 +21879,8 @@ function pluginCodeKey(id) { return 'zt.plugin.' + id; }
 /** 清单里的这个是不是比装着的那个新。
  *  有数字 code 就比 code（1.0.10 和 1.0.9 才不会比反），没有才退回比版本字符串。 */
 function pluginNewer(p, cur) {
-  if (!cur) return true;
+  // 没装的不算「可更新」——更新是相对已装版本而言；否则市场里每条未装插件都会被数成一个可更新。
+  if (!cur) return false;
   const a = Number(p.code) || 0;
   const b = Number(cur.code) || 0;
   if (a && b) return a > b;
@@ -21305,6 +21926,16 @@ function pluginShots(v) {
   }).filter(Boolean).slice(0, 5);
 }
 
+/** 清单里的 `changes` → 「这次更新了什么」。
+ *  2026-12-01 用户：「再加一个更新介绍功能，让更新插件的作者能写新增了什么东西」。
+ *  作者在清单里写一条字符串（一行一条也行，用换行或数组都认），最多展示 4 条。
+ *  🔴 只当文字展示，不解析、不执行 —— 清单是外部文件，不能让它带 HTML 进来。 */
+function pluginChanges(v) {
+  const a = Array.isArray(v) ? v : (typeof v === 'string' && v ? v.split(/\r?\n/) : []);
+  return a.map((s) => String(s || '').replace(/^[\s\-*•·]+/, '').trim())
+    .filter(Boolean).slice(0, 4).map((s) => s.slice(0, 80));
+}
+
 /** 清单里一条 → 规整成固定形状。字段不全的直接丢掉（宁可少一个，不装半个）。 */
 function pluginNorm(raw) {
   const p = raw || {};
@@ -21318,6 +21949,8 @@ function pluginNorm(raw) {
     name: String(p.name || id).slice(0, 20),
     tag: String(p.tag || '插件').slice(0, 10),
     desc: String(p.desc || '').slice(0, 90),
+    // 2026-12-01：作者写的「这次更新了什么」，装的时候也存一份到本机。
+    changes: pluginChanges(p.changes),
     ver: ver.slice(0, 20),
     code: parseInt(p.code, 10) || 0,
     file: file,
@@ -21471,6 +22104,9 @@ function plgUndoKeys(pid) {
 const PLG_VIEWS = {};
 
 /** 现在开放的接管位：名字 → 宿主那一页的容器 id。 */
+/* 插件能接管的整页。2026-11-30 起只剩「学习通」那一页：
+ * 「签到」页的签到助手插件已废弃，改由宿主自己画（见 signPaint），
+ * 少一个接管位 → 插件再怎么装也顶不掉新签到界面。 */
 const PLG_VIEW_SLOT = { cx: 'cxBody' };
 
 /** 这一页归谁管？返回插件 id（空串 = 宿主自己画）。
@@ -21544,6 +22180,8 @@ function plgViewPaint(name) {
     inner = document.createElement('div');
     inner.className = 'plgv-in';
     box.appendChild(inner);
+    box.dataset.plgview = name;
+    box.dataset.plg = v.pid;
     plgViewStyle(v.pid, def.css || '', slotId ? ('#' + slotId) : '');
     plgViewWire(name, box, def);
     if (typeof def.mount === 'function') {
@@ -21580,11 +22218,18 @@ function plgViewRestore(name) {
   if (pid) plgViewStyle(pid, '');
   const slotId = PLG_VIEW_SLOT[n];
   const box = slotId ? $(slotId) : null;
+  // 先让插件自己收拾（定时器、事件监听都在它那儿），再拆 DOM。
+  if (box && v && v.def && typeof v.def.unmount === 'function') {
+    try { v.def.unmount(box); } catch (e) { /* 收不干净也不拦着还页 */ }
+  }
   if (box) {
     box.innerHTML = '';
     delete box.dataset.plgvWired;
+    delete box.dataset.plgview;
+    delete box.dataset.plg;
   }
   if (n === 'cx') { try { cxPaint(); } catch (e) { /* 画不出来下次再画 */ } }
+  if (n === 'sign') { try { signPaint(); } catch (e) { /* 画不出来下次再画 */ } }
   return true;
 }
 
@@ -21787,6 +22432,7 @@ function pluginHost(pid) {
       paint(name) { return plgViewPaint(String(name || '')); },
       restore(name) { return plgViewRestore(String(name || '')); },
       has(name) { return !!plgViewOwner(String(name || '')); },
+      owner(name) { return plgViewOwner(String(name || '')); },
       slots() { return Object.keys(PLG_VIEW_SLOT); },
     },
     /** 宿主那份学习通数据（和签到卡、顶部提醒同一个源）。 */
@@ -21800,6 +22446,7 @@ function pluginHost(pid) {
       others() { return (CX.data && Array.isArray(CX.data.otherItems)) ? CX.data.otherItems : []; },
       scan() { return CX.scan; },
       user() { return CX.user; },
+      home() { return CX_HOME; },
       open(it) { try { return !!cxSignOpen(it); } catch (e) { return false; } },
       rescan(force) {
         try { cxScanStart(true, !!force); return true; } catch (e) { return false; }
@@ -22371,7 +23018,11 @@ async function pluginInstall(p) {
     return false;
   }
   has[p.id] = { ver: p.ver, code: p.code, size: got.text.length,
-    name: String(p.name || p.id), at: Math.floor(Date.now() / 1000) };
+    name: String(p.name || p.id), at: Math.floor(Date.now() / 1000),
+    // 2026-12-01：把「谁写的、干什么用、这次更新了什么」一起存进本机 ——
+    // 断网时「我的插件」照样能说清楚，不用连 GitHub。
+    desc: String(p.desc || ''), by: String(p.by || ''),
+    changes: (p.changes || []).slice(0, 4) };
   store.set(KEY.plugins, has);
   // 覆盖安装时卡片要重画：先把旧登记撤掉，再挂新的。
   const wid = 'plg:' + p.id;
@@ -22474,6 +23125,10 @@ function pluginCardHtml(p, cur, up) {
     '</div>' +
     '<div class="plg-by">' + pluginByLine(p) + '</div>' +
     (p.desc ? '<p class="plg-desc">' + esc(p.desc) + '</p>' : '') +
+    (p.changes && p.changes.length
+      ? '<div class="plg-chg"><b>这次更新</b>' +
+        p.changes.map((s) => '<i>' + esc(s) + '</i>').join('') + '</div>'
+      : '') +
     (p.shots && p.shots.length
       ? '<div class="plg-shot"><img src="' + esc(p.shots[0]) + '" alt="' +
         esc(p.name) + ' 的截图" loading="lazy"></div>'
@@ -22537,6 +23192,16 @@ function openPluginDetail(id) {
           ? '<div class="plg-shots-idx" data-n="' + p.shots.length + '">1 / ' + p.shots.length + '</div>'
           : '')
       : '') +
+    /* 2026-12-01：作者写的「这次更新了什么」。
+       🔴 清单里没有就退回本机装的时候存的那份；都没有就明说没写，
+          不要编一句「优化体验」。 */
+    (function () {
+      const ch = (p && p.changes && p.changes.length)
+        ? p.changes : ((cur && cur.changes) || []);
+      if (!ch.length) return '';
+      return '<div class="plg-det-chg"><b>这次更新了什么</b><ul>' +
+        ch.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul></div>';
+    })() +
     '<div class="plg-det-kv">' +
       '<div><span>作者</span><b>' + (p ? pluginByLine(p) : '本机安装') + '</b></div>' +
       '<div><span>版本</span><b>v' + esc(ver) + '</b></div>' +
@@ -22597,17 +23262,78 @@ function openPluginDetail(id) {
   if (x) x.addEventListener('click', closeSheet);
 }
 
+/** 「我的插件」那一段（2026-12-01）。
+ *  用户：「插件市场界面加一个我的插件，下载了就不需要连 GitHub 能直接删除」。
+ *
+ *  🔴 这一段**完全靠本机记录**画，不看清单 —— 断网、GitHub 上不去、
+ *     插件下架了，装着的这些都还在，也都删得掉。删的是本机这一份
+ *     （`pluginRemove` 不联网、也不通知作者）。
+ *  🔴 更新说明优先用清单里的（作者可能改了），断了网就用装的时候存下的那份。 */
+function pluginMineHtml(idx) {
+  const has = pluginInstalled();
+  const ids = Object.keys(has);
+  if (!ids.length) {
+    return '<div class="plg-mine"><div class="plg-mine-hd"><b>我的插件</b></div>' +
+      '<p class="plg-wait">还没装插件。下面市场里点「下载」就装到这台手机上。</p></div>';
+  }
+  const market = (idx && idx.plugins) || [];
+  const rows = ids.map((pid) => {
+    const cur = has[pid] || {};
+    const p = market.filter((x) => x.id === pid)[0] || null;
+    const builtin = !!cur.builtin;
+    const up = p ? pluginNewer(p, cur) : false;
+    const ch = (p && p.changes && p.changes.length) ? p.changes : (cur.changes || []);
+    const desc = (p && p.desc) || cur.desc || '';
+    return '<article class="plg-card plg-mine-card" data-detail="' + esc(pid) + '">' +
+      '<div class="plg-hd"><b>' + esc(cur.name || pid) + '</b>' +
+      '<span class="plg-mark' + (up ? ' up' : '') + '">' +
+        (up ? '可更新' : (builtin ? '内置' : '已装')) + '</span></div>' +
+      (desc ? '<p class="plg-desc">' + esc(desc) + '</p>' : '') +
+      (ch.length
+        ? '<div class="plg-chg"><b>这次更新</b>' +
+          ch.map((s) => '<i>' + esc(s) + '</i>').join('') + '</div>'
+        : '') +
+      '<div class="plg-btm"><span class="plg-ver">v' + esc(cur.ver || '?') +
+        ' · 只在本机</span><span class="plg-acts">' +
+        '<button type="button" class="wstore-btn del" data-plg="' + esc(pid) +
+        '" data-act="rm">删除</button></span></div>' +
+      '</article>';
+  });
+  return '<div class="plg-mine"><div class="plg-mine-hd"><b>我的插件</b>' +
+    '<i>' + rows.length + ' 个 · 删除只从这台手机拿掉</i></div>' +
+    rows.join('') + '</div>';
+}
+
 /** 插件市场的列表。装的、能升的、没装的、下架的都在这一处管理。 */
 async function pluginPaintList(force) {
   const box = $('plgList');
   if (!box) return;
   pluginWireList();
-  box.innerHTML = '<div class="plg-wait">正在连 GitHub…</div>';
+  // 2026-12-01 用户：「我的插件我的意思是不用连 GitHub 也能看」——
+  // 本机装着的这一段**先画出来**，不等网络。市场清单随后异步补上；
+  // 连不上也只影响下面那一块，上面照样能看、能删。
+  box.innerHTML = pluginMineHtml(PLG.index) +
+    '<div class="plg-mine-hd plg-shop-hd"><b>插件市场</b><i>点卡片看详情</i></div>' +
+    '<div class="plg-wait">正在连 GitHub…</div>';
+  pluginShotWire(box);
   const idx = await pluginLoadIndex(force);
   if (!box || !$('plgList')) return;           // 等着的时候页面已经被切走
   pluginPaintEntry();
   if (!idx) {
-    box.innerHTML = '<div class="plg-wait">' + esc(PLG.err || '连不上 GitHub') + '</div>';
+    /* 2026-11-30：断网 / 没魔法时不能只剩一句「连不上 GitHub」——
+       本机装着的插件（尤其随包内置的千恋万花）照样得看得见、进得去。
+       否则用户翻遍市场找不到它，只能以为包里根本没带。 */
+    const own = Object.keys(pluginInstalled());
+    if (!own.length) {
+      box.innerHTML = '<div class="plg-wait">' + esc(PLG.err || '连不上 GitHub') + '</div>';
+      return;
+    }
+    /* 2026-12-01：断网也先把「我的插件」摆出来 —— 这一段是本机数据，
+       删不删、留不留都不需要 GitHub。下面那句解释只说明市场这次没连上。 */
+    box.innerHTML = pluginMineHtml(null) +
+      '<div class="plg-more">' + esc(PLG.err || '连不上 GitHub') +
+      '，市场先不显示</div>';
+    pluginShotWire(box);
     return;
   }
   const has = pluginInstalled();
@@ -22617,25 +23343,16 @@ async function pluginPaintList(force) {
     rows.unshift('<div class="plg-more">清单里还有 ' + idx.over + ' 个没列出来（这一版最多显示 ' +
       PLUGIN_MAX_N + ' 个）。</div>');
   }
-  // 🔴 装着但清单里已经没有的（下架、改了 id）：也必须列出来。
-  //    不列的话用户根本删不掉它 —— 卡在生活页上，找不着任何入口。
-  Object.keys(has).forEach((pid) => {
-    if (idx.plugins.some((p) => p.id === pid)) return;
-    const cur = has[pid] || {};
-    rows.push('<article class="plg-card" data-detail="' + esc(pid) + '">' +
-      '<div class="plg-hd"><b>' + esc(cur.name || pid) + '</b>' +
-      '<span class="plg-mark off">已下架</span></div>' +
-      '<p class="plg-desc">市场里已经没有这个插件了，删掉它不影响别处。</p>' +
-      '<div class="plg-btm"><span class="plg-ver">v' + esc(cur.ver || '?') + ' · 已装</span>' +
-      '<span class="plg-acts"><button type="button" class="wstore-btn del" data-plg="' +
-      esc(pid) + '" data-act="rm">删除</button></span></div>' +
-      '</article>');
-  });
+  // 2026-12-01：装的、下架的、随包内置的，全都在「我的插件」那一块里，
+  // 不再往市场列表末尾追加一遍（同一张卡出现两次，用户会以为装重了）。
   if (!rows.length) {
-    box.innerHTML = '<div class="plg-wait">GitHub 上还没有上架的插件</div>';
+    box.innerHTML = pluginMineHtml(idx) + '<div class="plg-wait">GitHub 上还没有上架的插件</div>';
+    pluginShotWire(box);
     return;
   }
-  box.innerHTML = rows.join('');
+  box.innerHTML = pluginMineHtml(idx) +
+    '<div class="plg-mine-hd plg-shop-hd"><b>插件市场</b><i>点卡片看详情</i></div>' +
+    rows.join('');
   pluginShotWire(box);
 }
 
@@ -22723,6 +23440,7 @@ function pluginBootBuiltin() {
   //    不是「有一份清单」。判成 `undefined` 直接 return 的话，装上就撤不掉了。
   const pack = (window.__BUILTIN_PLUGINS__ && typeof window.__BUILTIN_PLUGINS__ === 'object')
     ? window.__BUILTIN_PLUGINS__ : {};
+
   const inst = pluginInstalled();
   let added = 0;
 
@@ -22765,24 +23483,59 @@ function pluginBootBuiltin() {
 
   Object.keys(pack).forEach((id) => {
     const it = pack[id] || {};
-    if (inst[id]) return;                                   // 已经装着
     if (store.get('zt.plg.off.' + id, false)) return;        // 用户卸过
     const src = String(it.src || '');
     if (!src) return;
+    const cur = inst[id];
+    // 用户自己从市场装的：不动（升级归市场管，别被包里的旧版顶回去）
+    if (cur && !cur.builtin) return;
+    // 预装的：包里这份和装着的那份一样就跳过；不一样就覆盖。
+    // 🔴 2026-11-29：以前这里只写 `if (inst[id]) return` —— 换包后旧代码
+    //    永远留在本机，插件明明改了、手机还是老样子。预装插件必须能跟着包更新。
+    const oldSrc = cur ? store.get(pluginCodeKey(id), '') : '';
+    const same = !!cur && oldSrc === src &&
+      String(cur.ver || '') === String(it.ver || '') &&
+      Number(cur.code || 0) === (Number(it.code) || 0);
+    if (same) return;
     try {
+      // 🔴 先撤旧版接管位，再跑新代码：反过来的话 pluginParse 里刚登记的整页
+      //    会被这一句立刻撤掉 —— 表现就是「插件装上了，但页面还是老样子」。
+      try { plgViewDropPid(id); } catch (e) { /* 没接管就不用还 */ }
       const def = pluginParse(src, {
         id: id, name: it.name || id, tag: it.tag || '插件', ver: String(it.ver || '')
       });
       if (!def) return;
       if (!store.set(pluginCodeKey(id), src)) return;
+      try {
+        const wid = 'plg:' + id;
+        if (PLG_W[wid]) {
+          if (PLG_W[wid].timer) clearInterval(PLG_W[wid].timer);
+          delete PLG_W[wid];
+        }
+      } catch (e) { /* 卡没挂上就不用撤 */ }
       inst[id] = {
         ver: String(it.ver || ''), code: Number(it.code) || 0, size: src.length,
         name: String(it.name || id), at: Math.floor(Date.now() / 1000),
         builtin: true          // 预装来的：包里没有它时自动撤掉
       };
       store.set(KEY.plugins, inst);
+      /* 2026-11-30：预装的插件**第一次**也要摆上生活页。
+       * 之前只有「从市场下载」那条路会把它写进 CFG.lifeWidgets（见
+       * pluginInstall 末尾），预装那条没做 —— 结果是：装上带这个插件的包，
+       * 生活页里什么都没有，用户得自己去「我的 → 插件」才找得到。
+       * 🔴 只在首次（cur 为空）补一次：用户自己从「+ 组件」里勾掉的，
+       *    下次启动、下个版本都不能再硬塞回来。 */
+      if (!cur && (def.custom || def.page || def.stats || def.state || def.action)) {
+        const wid = 'plg:' + id;
+        const on = lifeOn();
+        if (on.indexOf(wid) < 0) {
+          on.push(wid);
+          CFG.lifeWidgets = on;
+          try { store.set(KEY.settings, CFG); } catch (e) { /* 存不了下次启动再说 */ }
+        }
+      }
       added++;
-      appLog('预装插件：' + (it.name || id));
+      appLog((cur ? '更新预装插件：' : '预装插件：') + (it.name || id));
     } catch (e) {
       appLog('预装插件失败：' + ((e && e.message) || e));
     }
@@ -23800,7 +24553,7 @@ async function bgStep() {
       try { active = cxActiveNames(); } catch (e) { active = null; }
       try { sem = (DATA && DATA.semester) || ''; } catch (e) { sem = ''; }
       const r0 = await api('/api/cx/scan', { force: false, activeNames: active, semester: sem,
-                                             skip: cxSkipKeys() });
+                                             skip: cxSkipKeys(), allowOld: cxAllowOldKeys() });
       if (!r0 || !r0.ok) {
         J.out = { ok: false, job: 'cx',
                   error: String((r0 && r0.error) || '没连上'),
@@ -23849,6 +24602,31 @@ async function bgStep() {
   if (J.out) bgReport(J.out);
 }
 
+/** 后台这一轮里有没有「正在签」的那一场。
+ *  🔴 2026-12-01 用户：「通知和后台提醒功能也要做一下」。
+ *     签到窗口通常只有十几分钟，作业那种「提前一天」的通知盖不住它 ——
+ *     后台每轮（20 分钟）顺手看一眼，有新的正在签就单独弹一条。
+ *  同一场只提醒一次（key 记在 localStorage），否则每 20 分钟响一次，
+ *  用户第一件事就是把通知关掉。 */
+function bgSignLive(d) {
+  const arr = (d && Array.isArray(d.signs)) ? d.signs : [];
+  const live = arr.filter(cxSignOpen);
+  if (!live.length) return { sign: 0 };
+  const one = live[0];
+  const k = cxSignKey(one);
+  let last = '';
+  try { last = localStorage.getItem('hyt_auto_sign') || ''; } catch (e) { last = ''; }
+  const signNew = (last !== k) ? 1 : 0;
+  if (signNew) { try { localStorage.setItem('hyt_auto_sign', k); } catch (e) {} }
+  const min = cxMinLeft(one);
+  return {
+    sign: live.length,
+    signNew: signNew,
+    signCourse: String(one.course || one.title || ''),
+    signLeft: (min != null && min >= 0) ? ('还剩 ' + cxLeft(min)) : ''
+  };
+}
+
 /** 把这一轮的结果压成一句话要用的几个数。
  *  「新」= 这一轮还在待办里、而**上一次没记过**的那几条。
  *  🔴 第一次跑（本机还没有记录）不算「新」：那会儿要是一口气报二十条，
@@ -23863,11 +24641,16 @@ function bgCxSum(d) {
   let seen = [];
   try { seen = JSON.parse(localStorage.getItem('hyt_auto_cx') || '[]'); } catch (e) { seen = []; }
   const old = new Set(Array.isArray(seen) ? seen : []);
+  const sg = bgSignLive(d);
   if (!old.size) {
     // 第一次：只记下来，不报新的
+    // 🔴 但**签到不算「新的」**：它只有十几分钟窗口，第一次跑就更得报
+    //    （2026-12-01 修：以前这一支只回 sign，signNew 丢了，首次永远不弹）。
     try { localStorage.setItem('hyt_auto_cx', JSON.stringify(keys.slice(0, 400))); } catch (e) {}
     return { ok: true, job: 'cx', total: items.length, fresh: 0, seeded: items.length,
-             missed: Array.isArray(d.failed) ? d.failed.length : 0 };
+             missed: Array.isArray(d.failed) ? d.failed.length : 0, sign: sg.sign,
+             signNew: sg.signNew || 0, signCourse: sg.signCourse || '',
+             signLeft: sg.signLeft || '' };
   }
   const fresh = items.filter((it, i) => !old.has(keys[i]));
   try { localStorage.setItem('hyt_auto_cx', JSON.stringify(keys.slice(0, 400))); } catch (e) {}
@@ -23875,7 +24658,9 @@ function bgCxSum(d) {
   return { ok: true, job: 'cx', total: items.length, fresh: fresh.length,
            first: one ? String(one.title || '') : '',
            course: one ? String(one.course || one.courseName || '') : '',
-           missed: Array.isArray(d.failed) ? d.failed.length : 0 };
+           missed: Array.isArray(d.failed) ? d.failed.length : 0,
+           sign: sg.sign, signNew: sg.signNew || 0,
+           signCourse: sg.signCourse || '', signLeft: sg.signLeft || '' };
 }
 
 /* ---------------- 后台跑积分任务：一步只交一次 ----------------
@@ -24276,16 +25061,38 @@ if (window.AI && typeof AI.registerTools === 'function') {
         const mm = /^周([一二三四五六日天])/.exec(want);
         if (mm) di = '一二三四五六日'.indexOf(mm[1] === '天' ? '日' : mm[1]);
         if (di < 0 || di > 6) return { text: '星期没认出来，请说「周三」这样。' };
+        // 节次 → 具体钟点（2026-11-30 用户要求：说课就要带上时间）。
+        //    作息表本来就在本机（「我的 → 上课时间」，见 DEFAULT_TIMES），
+        //    以前这里只回「第 N 节」，模型就只能答「课表里只有节次、查不到钟点」——
+        //    明明查得到，等于把自家的数据说成没有。
+        const tt = times();
+        const spanOf = (p) => {
+          const t = tt[p] || [];
+          return (t[0] && t[1]) ? (t[0] + '-' + t[1]) : '';
+        };
         const rows = [];
+        // 连着几节同一门课并成一行：第 6-7 节 14:00-15:35 线性代数(工)（教室）。
+        let run = null;
+        const flush = () => {
+          if (!run) return;
+          const a = run.from, b = run.to;
+          const t0 = spanOf(a), t1 = spanOf(b);
+          const tm = (t0 && t1) ? (' ' + t0.split('-')[0] + '-' + t1.split('-')[1]) : '';
+          rows.push('第' + (a + 1) + (b > a ? '-' + (b + 1) : '') + ' 节' + tm + ' ' + run.text);
+          run = null;
+        };
         for (let p = 0; p < (curTT().unitCount || 10); p++) {
           const here = occ[di + ':' + p];
-          if (!here || !here.length) continue;
+          if (!here || !here.length) { flush(); continue; }
           const parts = here.map((c) => {
             const room = String(c.room || '').trim();
             return (c.name || '') + (room ? '（' + room + '）' : '');
           });
-          rows.push('第' + (p + 1) + '节 ' + parts.join('、'));
+          const text = parts.join('、');
+          if (run && run.text === text && run.to === p - 1) run.to = p;
+          else { flush(); run = { from: p, to: p, text: text }; }
         }
+        flush();
         const head = '第 ' + week + ' 周周' + DAY_CN[di] + '：';
         return { text: head + (rows.length ? rows.join('；') : '没有课。') };
       } catch (e) { return { text: '课表还没同步，先去同步教务处数据。' }; }
@@ -24860,6 +25667,58 @@ if (window.AI && typeof AI.registerTools === 'function') {
           [e.date, e.time, e.name, e.place].filter(Boolean).join(' '));
         return { text: '共 ' + list.length + ' 场：' + lines.join('；') };
       } catch (e) { return { text: '考试安排没读到。' }; }
+    },
+    /* 2026-11-30：作业待办接给 AI。数据就是学习页那份扫描缓存（CX.data），
+     * 不额外打学习通接口 —— 用户问一句就全量扫一遍会撞 403。
+     * 只报课程 / 标题 / 截止，不带任何账号信息。 */
+    get_homework: async (args) => {
+      try {
+        if (CX.state === null) await cxRefresh(true);
+        if (CX.state !== 'ok') {
+          return { text: '学习通还没绑定，去「学习」页登录一次，我就能查作业。' };
+        }
+        const d = CX.data;
+        if (!d || !Array.isArray(d.items)) {
+          return { text: '还没扫过学习通，打开「学习」页让它查一遍，之后我就能直接报作业。' };
+        }
+        const kinds = { work: '作业', quiz: '练习', exam: '考试' };
+        const want = String((args && args.course) || '').trim();
+        const wantDone = !!(args && (args.include_done === true
+          || String(args.include_done) === 'true'));
+        let rows = d.items.filter((it) => it && kinds[cxKindOf(it)]);
+        if (want) {
+          rows = rows.filter((it) => {
+            const c = String(it.course || '');
+            return c && (c.indexOf(want) >= 0 || want.indexOf(c) >= 0);
+          });
+        }
+        const todo = [], over = [], done = [];
+        rows.forEach((it) => {
+          const dn = cxDoneOf(it);
+          if (dn === 'done') done.push(it);
+          else if (dn === 'over') over.push(it);
+          else todo.push(it);
+        });
+        const pick = (wantDone ? todo.concat(over, done) : todo.concat(over))
+          .sort((a, b) => (Number(a.endAt) || 9e12) - (Number(b.endAt) || 9e12));
+        if (!pick.length) {
+          return { text: want ? ('「' + want + '」没有要交的作业。')
+            : (wantDone ? '学习通里现在一条待办都没有。' : '现在没有要交的作业，都交完了。') };
+        }
+        const lines = pick.slice(0, 15).map((it) => {
+          const dn = cxDoneOf(it);
+          const due = cxDueAt(it.endAt);
+          const left = cxMinLeft(it);
+          const tail = dn === 'done' ? '已完成'
+            : dn === 'over' ? '已截止还没交'
+            : (left != null ? '还剩 ' + cxLeft(left) : '没写截止时间');
+          return (it.course ? it.course + '·' : '') + (it.title || '') +
+            '（' + kinds[cxKindOf(it)] + (due ? '，截止 ' + due : '') + '，' + tail + '）';
+        });
+        const age = d.at ? cxAgo(Math.round(Date.now() / 1000 - Number(d.at))) : '';
+        return { text: '共 ' + pick.length + ' 条' +
+          (age && age !== '刚刚' ? '（数据是' + age + '查的）' : '') + '：' + lines.join('；') };
+      } catch (e) { return { text: '作业没读到，去「学习」页刷新一次再试。' }; }
     },
     stop_water: async () => {
       try {
