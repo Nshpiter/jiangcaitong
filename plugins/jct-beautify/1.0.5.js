@@ -579,9 +579,9 @@ var BASE_CSS = [
   /* 周次弹层里的「看校历 / 学期设置 / 导出日历」统一高度 */
   '.sheetbtns.wrap3 .btn{height:44px!important;min-height:44px!important;padding:0 8px!important;' +
     'display:inline-flex;align-items:center;justify-content:center;line-height:1.1;box-sizing:border-box}',
-  /* 住理生活三颗按钮等高：主按钮的辉光/字重不该把「扫码录入」撑高 */
+  /* 住理生活三颗按钮等高：竖排按钮的 +10px margin 会把后两颗压低，必须清掉 */
   '.zl-acts .btn{height:44px!important;min-height:44px!important;max-height:44px!important;' +
-    'padding:0 4px!important;line-height:1.1;box-sizing:border-box;' +
+    'margin-top:0!important;padding:0 4px!important;line-height:1.1;box-sizing:border-box;' +
     'display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}',
   '.zl-acts .btn.primary{box-shadow:none}',
   /* 单节格：只留课名，居中排；不再塞教室/老师，避免 64px 高里压成一团 */
