@@ -2,6 +2,22 @@
   "v": 1,
   "plugins": [
     {
+      "id": "jct-market-pro",
+      "name": "插件中心 Pro",
+      "tag": "前置",
+      "desc": "多源插件市场：GitHub 镜像加速、更新日志、插件启停、整页详情逐级返回",
+      "ver": "1.0.0",
+      "code": 1,
+      "file": "plugins/jct-market-pro/1.0.0.js",
+      "size": 84037,
+      "sha256": "4f39c044b33d8f98f8dc8806f4c74a47e290bf5eca992c83e950e6f3492dd00f",
+      "by": "王小明",
+      "at": "2026-12-01",
+      "role": "",
+      "shots": [],
+      "changes": []
+    },
+    {
       "id": "jct-beautify",
       "name": "酱菜通美化",
       "tag": "优化、美化",
