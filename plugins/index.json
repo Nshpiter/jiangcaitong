@@ -2,23 +2,6 @@
   "v": 1,
   "plugins": [
     {
-      "id": "week-progress",
-      "name": "学期进度",
-      "tag": "这周第几周",
-      "desc": "本周第几周、还剩几周；点一下看今天几号",
-      "ver": "1.0.0",
-      "code": 2,
-      "file": "plugins/week-progress/1.0.0.js",
-      "size": 558,
-      "sha256": "eac20f7f5c06b6706d13627fc008646fa9c20cf1c1c4849b678bc759dffa95a3",
-      "by": "Vesper-a11y",
-      "at": "2026-11-28",
-      "role": "作者",
-      "shots": [
-        "plugins/week-progress/shot-1.jpg"
-      ]
-    },
-    {
       "id": "jct-beautify",
       "name": "酱菜通美化",
       "tag": "优化、美化",
