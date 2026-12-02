@@ -139,8 +139,8 @@ const ZL = { scan: false, sheet: false, billsTry: 0, billsOpen: false, prog: '',
    自动改成 build_apk.py 里的 VERSION_NAME / VERSION_CODE —— 这里照旧要写，
    但**不用手改**，改了也会被覆盖。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '1.0.9';
-const APP_CODE = 16;
+const APP_VERSION = '1.0.10';
+const APP_CODE = 17;
 
 /* 2026-11-23：这里原来有 HELP_URL（功能说明书，指向 hobson.cc/help/）。
    「说明」按钮删了，地址也一起删 —— 那一页是原作者站点的航院通说明书。 */
@@ -13784,6 +13784,15 @@ const ABOUT_QQ = '1135309695';
  * 文案是正常软件话术，一句一件事，不写接口 / 版本号机制这类内部说法。
  */
 const BUILTIN_CHANGELOG = [
+  { v: '1.0.10', date: '2026-12-02', groups: [
+      { t: '修复', items: [
+          '划掉后台再打开，千恋万花卡片不会再凭空消失（装着的组件一直都在）',
+          '连点「去更新」只下载一次，按钮会立刻显示「已开始下载」，不再一下冒出好几个安装包'
+      ]},
+      { t: '安全', items: [
+          '插件往外校地址发请求，现在会直接拦下并记进诊断日志，不再只是警告'
+      ]}
+  ]},
   { v: '1.0.9', date: '2026-12-02', groups: [
       { t: '住理生活', items: [
           '添加热水表不用再找二维码，直接输表身上的设备号就能绑',
@@ -14196,6 +14205,13 @@ function openWhatsNew(entry) {
     '<div class="sheetbtns"><button class="btn primary" id="updGo">去更新</button></div>';
   $('sheetMask').hidden = false;
   $('updGo').addEventListener('click', async () => {
+    /* 2026-12-02 修重复下载：测速要等几秒，这期间连点会排队好几个下载
+     * （用户点了 3 下、系统下载器里冒出 5 个包）。点下去立刻锁按钮，
+     * 整个流程只跑一次；失败要重来得关掉弹层重新打开。 */
+    const btn = $('updGo');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '正在准备下载…';
     // U125：先让 App 自己下载、自己起名，下完直接弹安装。
     // 🔴 不能交给浏览器：Gitee 的附件一律回 application/zip（文件其实是 .apk），
     //    手机下载器据此补后缀，用户下到的是「压缩包」，点开装不上。
@@ -14215,6 +14231,7 @@ function openWhatsNew(entry) {
     if (dl) {
       const used = await updDownloadAll(order, name, dl);
       if (used) {
+        btn.textContent = '已开始下载';
         toast('正在下载，完成后会弹安装（没弹就点通知栏那一条）', 4000);
         return;
       }
@@ -14223,6 +14240,7 @@ function openWhatsNew(entry) {
     const fallback = order[0] || info.url;
     const ok = (window.NativeApi && typeof NativeApi.openUrl === 'function')
       ? NativeApi.openUrl(fallback) : false;
+    btn.textContent = ok ? '已在浏览器打开' : '去更新';
     if (!ok) {
       if (wtCopy(fallback)) toast('下载地址已复制，用浏览器打开即可');
       else toast('下载地址：' + fallback, 6000);
@@ -21169,8 +21187,14 @@ function lifeOn() {
   // 🔴 2026-11-24：老配置里存着已删除组件的旧 id（如 school）。
   //    原样返回会让「所有卡片都隐藏」但「数组非空、空状态也不显示」⇒ 整页空白。
   //    滤掉不存在的 id 后：真一个都没下载 = 空数组，空状态卡才会出来。
+  //
+  // 🔴 2026-12-02 修 bug：插件卡（`plg:` 开头）是**运行时**由 pluginMountCards()
+  //    动态 push 进 LIFE_WIDGETS 的，而 pluginBoot() 在 setTimeout(40ms) 里才跑。
+  //    划掉后台重开时首帧先调 lifeOn()，此时插件卡还没注册，会被当成「不存在的
+  //    旧 id」滤掉并写回存储 —— 表现就是：插件还显示已安装，卡片却再也回不来。
+  //    插件卡的生死由插件系统自己管（卸载时 pluginMountCards 会撤），这里一律保留。
   const ids = LIFE_WIDGETS.map((w) => w.id);
-  const clean = v.filter((id) => ids.indexOf(id) >= 0);
+  const clean = v.filter((id) => ids.indexOf(id) >= 0 || String(id).indexOf('plg:') === 0);
   if (clean.length !== v.length) {
     CFG.lifeWidgets = clean;
     try { store.set(KEY.settings, CFG); } catch (e) { /* 存不了不影响显示 */ }
@@ -21968,21 +21992,42 @@ function pluginHost(pid) {
 function pluginParse(code, meta) {
   const id = meta.id;
   const out = { id: id, name: meta.name || id, tag: meta.tag || '插件', ver: String(meta.ver || '') };
+  /* 1.0.10 插件网络权限：插件的回调（stats/state/按钮/on/html）可能在宿主调用时
+   * 才发请求，所以交出来时就套上作用域标记， native.js 的包装据此拦截。
+   * 宿主自己的请求不在这个作用域里，照常放行。 */
+  const withScope = (fn) => {
+    if (typeof fn !== 'function') return fn;
+    return function () {
+      const prev = window.__JCT_PLG_SCOPE;
+      window.__JCT_PLG_SCOPE = id;
+      try { return fn.apply(this, arguments); }
+      finally { window.__JCT_PLG_SCOPE = prev; }
+    };
+  };
+  const wrapMap = (m) => {
+    if (!m || typeof m !== 'object') return m;
+    const o = {};
+    Object.keys(m).forEach((k) => { o[k] = withScope(m[k]); });
+    return o;
+  };
   const api2 = {
     app: APP_VERSION,
     widget(def) {
       const d = def || {};
       out.name = String(d.name || out.name || id).slice(0, 20);
       out.tag = String(d.tag || out.tag || '插件').slice(0, 10);
-      out.stats = (typeof d.stats === 'function') ? d.stats : null;
-      out.state = (typeof d.state === 'function') ? d.state : null;
-      out.action = (d.action && typeof d.action === 'object') ? d.action : null;
+      out.stats = withScope(typeof d.stats === 'function' ? d.stats : null);
+      out.state = withScope(typeof d.state === 'function' ? d.state : null);
+      out.action = (d.action && typeof d.action === 'object') ? {
+        label: d.action.label,
+        run: withScope(d.action.run)
+      } : null;
       /* 自己排版（U130）：给了 html 就不走宿主那套模板，整张卡由插件画。
          字符串 = 画一次就完了；函数 = 每次重画都重新求值（适合「余额变了要跟着变」）。 */
       out.custom = (d.html == null) ? null : {
-        html: d.html,
+        html: withScope(d.html),
         css: String(d.css || ''),
-        on: (d.on && typeof d.on === 'object') ? d.on : null,
+        on: wrapMap(d.on),
         refresh: Math.max(0, Number(d.refresh) || 0)
       };
       /* 自己的一整页（U130）：用户「不要限制插件，不是只能显示在生活组件里面」。
@@ -21992,9 +22037,9 @@ function pluginParse(code, meta) {
         const pg = d.page;
         out.page = {
           title: String(pg.title || d.name || out.name || id).slice(0, 20),
-          html: pg.html,
+          html: withScope(pg.html),
           css: String(pg.css || ''),
-          on: (pg.on && typeof pg.on === 'object') ? pg.on : null,
+          on: wrapMap(pg.on),
           refresh: Math.max(0, Number(pg.refresh) || 0)
         };
       }
@@ -22038,7 +22083,8 @@ function pluginParse(code, meta) {
   entry.host = host;
   entry.win = host.win;
   entry.doc = host.doc;
-  fn(entry, host);
+  /* 注册那一刻的代码也算是插件在跑（有的插件在顶层就发请求）。 */
+  withScope(fn)(entry, host);
   return out;
 }
 

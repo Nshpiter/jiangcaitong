@@ -9547,45 +9547,70 @@
 
   window.NativeApi = NativeApi;
 
-  /* ===== 插件权限警告版（2026-12-01，只记日志、不拦截）=====
+  /* ===== 插件网络权限（1.0.9 警告 → 1.0.10 真拦）=====
    *
-   * 评审定的三步走：1.0.9 警告 → 插件作者改 → 1.0.10 才真拦。
-   * 这里只负责「看见」：校外域名 / 明文 http 的请求写进诊断日志
-   * （关于页可复制），请求照常发出 —— 现有插件零影响。
+   * 只在插件代码执行期间生效：app.js 的 pluginParse 跑插件函数前后会把
+   * window.__JCT_PLG_SCOPE 置成插件 id / 清掉。宿主自己的请求（课表、签到、
+   * 住理、AI）不在这个作用域里，照常放行 —— 这一点最关键，不能误伤。
    *
-   * 🔴 说清楚边界：插件跟宿主同作用域，真想绕过这层包装绕得过去；
-   *    这一版的目的不是防住，而是 ① 坏插件留下痕迹、用户报障时能看出来；
-   *    ② 插件作者拿到日志就知道自己哪条请求 1.0.10 会被拦。
+   * 拦的规则：校外域名、或非校内明文 http。命中就**不发出请求**：
+   *   - Android.req / req2：直接调回调传失败，不给插件拿到任何数据；
+   *   - fetch：返回 rejected Promise。
+   * 同时写诊断日志（关于页可复制），说明是哪个插件、哪个域名、为什么被拦。
    *
-   * 白名单（不警告）：校内 jxufe.edu.cn / jxufe.cn、住理 whxinna.com、
+   * 🔴 说清楚边界：插件拿到 host.win 就是 window，真想绕能绕开这层包装；
+   *    这道闸是「挡住正常写法 + 留下痕迹」，不是沙箱，别当成绝对安全。
+   *
+   * 白名单：校内 jxufe.edu.cn / jxufe.cn、住理 whxinna.com、
    * 超星 chaoxing.com、市场源 github / gitee、自建站 hobson.cc / cnb.cool、
-   * 常见 AI 服务商。其余域名一概记一笔。
+   * 常见 AI 服务商。其余域名一概拦。
    */
   var PLG_NET_OK = /(^|\.)jxufe\.edu\.cn$|(^|\.)jxufe\.cn$|(^|\.)whxinna\.com$|(^|\.)chaoxing\.com$|(^|\.)github\.com$|(^|\.)githubusercontent\.com$|(^|\.)gitee\.com$|(^|\.)hobson\.cc$|(^|\.)cnb\.cool$|(^|\.)deepseek\.com$|(^|\.)openrouter\.ai$|(^|\.)aliyuncs\.com$|(^|\.)bigmodel\.cn$|(^|\.)moonshot\.cn$|(^|\.)openai\.com$|(^|\.)siliconflow\.cn$/;
   function plgHostOf(u) {
     try { return new URL(String(u), location.href).hostname.toLowerCase(); }
     catch (e) { return ''; }
   }
-  function plgNetCheck(kind, url) {
+  /* 返回拦截原因；null = 放行。 */
+  function plgNetBlock(url) {
+    var scope = window.__JCT_PLG_SCOPE;
+    if (!scope) return null;                 // 宿主自己的调用，放行
     var h = plgHostOf(url);
-    if (!h) return;
+    if (!h) return null;                     // 相对路径等同源，放行
     var why = [];
     if (!PLG_NET_OK.test(h)) why.push('校外域名 ' + h);
     if (/^http:\/\//i.test(String(url)) && !/(^|\.)jxufe\.edu\.cn$|(^|\.)jxufe\.cn$/.test(h)) {
       why.push('明文 http');
     }
-    if (why.length && typeof appLog === 'function') {
-      try {
-        appLog('[权限警告] ' + kind + ' → ' + h + '（' + why.join('、') +
-          '）。现在只记录不拦截，下个大版本起将默认禁止。');
-      } catch (e) { /* 日志挂了别影响请求本身 */ }
-    }
+    return why.length ? why.join('、') : null;
+  }
+  function plgNetLog(kind, url, why) {
+    if (typeof appLog !== 'function') return;
+    try {
+      appLog('[权限拦截] 插件 ' + window.__JCT_PLG_SCOPE + ' → ' + kind + ' ' +
+        plgHostOf(url) + '（' + why + '）：请求未发出。');
+    } catch (e) { /* 日志挂了别影响拦截本身 */ }
   }
   ['req', 'req2'].forEach(function (name) {
     var orig = window.Android[name];
     if (typeof orig !== 'function' || orig.__plgWatch) return;
     var wrapped = function () {
-      try { plgNetCheck('Android.' + name, arguments[2]); } catch (e) {}
+      var url = arguments[2];
+      var why = null;
+      try { why = plgNetBlock(url); } catch (e) {}
+      if (why) {
+        plgNetLog('Android.' + name, url, why);
+        /* req/req2 没有 JS 回调参数：结果走 window.__nativeDone(id, json)。
+         * 这里照样回一次失败，否则等待中的 Promise 永远挂着（界面像点了没反应）。
+         * 格式跟原生 fail() 一致：status 0 / 空 body / error 说明。 */
+        try {
+          if (typeof window.__nativeDone === 'function') {
+            window.__nativeDone(arguments[0], JSON.stringify({
+              status: 0, body: '', url: '', error: '插件网络权限：' + why
+            }));
+          }
+        } catch (e) {}
+        return;
+      }
       return orig.apply(window.Android, arguments);
     };
     wrapped.__plgWatch = true;
@@ -9594,10 +9619,13 @@
   if (typeof window.fetch === 'function' && !window.fetch.__plgWatch) {
     var origFetch = window.fetch;
     var wrappedFetch = function (input) {
-      try {
-        plgNetCheck('fetch',
-          typeof input === 'string' ? input : (input && input.url) || '');
-      } catch (e) {}
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var why = null;
+      try { why = plgNetBlock(url); } catch (e) {}
+      if (why) {
+        plgNetLog('fetch', url, why);
+        return Promise.reject(new Error('插件网络权限：' + why));
+      }
       return origFetch.apply(this, arguments);
     };
     wrappedFetch.__plgWatch = true;

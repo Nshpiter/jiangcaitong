@@ -1,24 +1,16 @@
 {
-  "versionName": "1.0.9",
-  "versionCode": 16,
-  "downloadUrl": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.9/jiangcaitong-1.0.9.apk",
-  "downloadUrlCn": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.9/jiangcaitong-1.0.9.apk",
+  "versionName": "1.0.10",
+  "versionCode": 17,
+  "downloadUrl": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.10/jiangcaitong-1.0.10.apk",
+  "downloadUrlCn": "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.10/jiangcaitong-1.0.10.apk",
   "downloadUrls": [
-    "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.9/jiangcaitong-1.0.9.apk",
-    "https://github.com/Vesper-a11y/jiangcaitong/releases/download/v1.0.9/jiangcaitong-1.0.9.apk"
+    "https://gitee.com/vesper-a11y/jiangcaitong/releases/download/v1.0.10/jiangcaitong-1.0.10.apk",
+    "https://github.com/Vesper-a11y/jiangcaitong/releases/download/v1.0.10/jiangcaitong-1.0.10.apk"
   ],
   "changelog": [
-    "添加热水表不用再找二维码，直接输表身上的设备号就能绑",
-    "登录住理后会自动核对绑过的设备，编号输错了会直接告诉你，防止开水时才发现绑的是空号",
-    "扫码和手动输入放成了并排两颗按钮，相机打不开也能马上换手动",
-    "更新包下载完先核对一遍，下坏了会直接说，不会装到一半才知道问题",
-    "万一核对不了，会提醒「这次没有核对」，不偷偷装",
-    "只有校内域名还留着 http，其他连接都走加密",
-    "插件往外校地址发请求会被记进诊断日志",
-    "卡片小字显示具体时间，比如「昨天 22:16 查过」，数据新旧一看便知",
-    "新增「复制诊断信息」，反馈问题抓日志不用再翻关于页",
-    "把千恋万花要用到的底层能力装进了这一版；插件本身这次先不随包提供",
-    "卸载插件时把定时刷新一起停了，不再后台空耗电"
+    "划掉后台再打开，千恋万花卡片不会再凭空消失（装着的组件一直都在）",
+    "连点「去更新」只下载一次，按钮会立刻显示「已开始下载」，不再一下冒出好几个安装包",
+    "插件往外校地址发请求，现在会直接拦下并记进诊断日志，不再只是警告"
   ],
-  "sha256": "1d29d709c9ef5c02e1c0ee53c517ab161e4acc6fe987e3db452066f187205934"
+  "sha256": "7ce0651275725517a2328c96b009f58ecde08e57611ad5a1e05d1e8c0df2acb2"
 }

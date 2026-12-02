@@ -99,6 +99,18 @@ function clickGo() {
   ok(dlCalls.length === 0, '旧壳里不调不存在的接口');
   ok(openedUrls.length === 1, '旧壳照旧用浏览器打开（老用户仍能更新）');
 
+  // ---- ④ 2026-12-02 回归：连点「去更新」只能下载一次 ----
+  // 用户点了 3 下、下载器里冒出 5 个包。测速那几秒按钮必须锁住。
+  dlCalls = []; openedUrls = [];
+  dlReturn = 'ok'; hasDownloadApi = true;
+  A.openUpdateSheet(INFO);
+  clickGo(); clickGo(); clickGo();
+  await wait();
+  ok(dlCalls.length === 1, '连点 3 下「去更新」只发起 1 次下载（原来 3 下 5 个包）');
+  const btn = w.document.getElementById('updGo');
+  ok(btn.disabled === true, '下载按钮点下后是禁用状态');
+  ok(btn.textContent === '已开始下载', '按钮明说「已开始下载」，不再像点了没反应');
+
   console.log('\n汇总：通过 ' + pass + '，失败 ' + fail);
   process.exit(fail ? 1 : 0);
 })();

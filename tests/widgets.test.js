@@ -90,6 +90,18 @@ const $ = (id) => w.document.getElementById(id);
   const saved = JSON.parse(w.localStorage.getItem('zt.settings') || '{}');
   ok(Array.isArray(saved.lifeWidgets) && saved.lifeWidgets.length === 0, '勾选状态存进了本机，重启不会自己长回来');
 
+  // ---- 2026-12-02 回归：划掉后台重开，插件卡不能被 lifeOn 当成旧 id 清掉 ----
+  // 场景：配置里有 plg:game-qlwh，但这一刻 pluginMountCards() 还没跑（40ms 的
+  // setTimeout），LIFE_WIDGETS 里没有它。以前 lifeOn 会把它滤掉并写回存储，
+  // 卡片就再也回不来了（插件却还显示已安装）。
+  A.CFG.lifeWidgets = ['zl', 'plg:game-qlwh'];
+  w.localStorage.setItem('zt.settings', JSON.stringify(A.CFG));
+  const on = A.lifeOn();
+  ok(on.indexOf('plg:game-qlwh') >= 0, '插件卡不在静态列表里时也要保留 id（启动时序）');
+  const saved2 = JSON.parse(w.localStorage.getItem('zt.settings') || '{}');
+  ok(saved2.lifeWidgets.indexOf('plg:game-qlwh') >= 0, '清洗后插件 id 仍写在本机，没被永久抹掉');
+  ok(on.indexOf('zl') >= 0, '正常组件照常保留');
+
   console.log('\n汇总：通过 ' + pass + '，失败 ' + fail);
   process.exit(fail ? 1 : 0);
 })();
