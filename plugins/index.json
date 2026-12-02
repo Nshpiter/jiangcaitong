@@ -2,6 +2,24 @@
   "v": 1,
   "plugins": [
     {
+      "id": "game-qlwh",
+      "name": "千恋万花",
+      "tag": "运动、工具",
+      "desc": "千恋万花运动游戏，今天也要好好运动哦。使用风险自担，一切后果与作者无关。",
+      "ver": "1.0.0",
+      "code": 1,
+      "file": "plugins/game-qlwh/1.0.0.js",
+      "size": 18128,
+      "sha256": "7a144852ee70453ca4a1644a162fc010f07ab960b150972328593834fb611d08",
+      "by": "Vesper-a11y",
+      "at": "2026-12-02",
+      "role": "作者",
+      "shots": [
+        "plugins/game-qlwh/shot-1.jpg"
+      ],
+      "changes": []
+    },
+    {
       "id": "jct-market-pro",
       "name": "插件中心 Pro",
       "tag": "前置",
