@@ -5,6 +5,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- 2026-11-30：跑步计时前台服务 + WakeLock（对照原包 SportService）。
+         没有 FOREGROUND_SERVICE，startForegroundService 会抛异常；
+         没有 WAKE_LOCK，屏幕一灭 CPU 就睡，计时会停。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 悬浮球（2026-11-30）：和原包 FloatingBallController 一样用系统悬浮窗，
+         切到别的 App 也能看到计时。没有这个权限时退回应用内悬浮。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- ===== 提醒 =====
          2026-11-07（0.47.8）加。三个权限各自解决一件不同的事，别删任何一个：
 
@@ -101,6 +111,12 @@
         <!-- QQ：「关于」页加群按钮只拉起 QQ，群号由用户自己搜索。 -->
         <package android:name="com.tencent.mobileqq" />
 
+        <!-- 随包内置的小游戏（2026-11-30）。它不在我们进程里 —— 是从
+             assets/bundled/ 解出来、由系统装的独立 App，所以查「装没装」、
+             点卡片拉起来都受包可见性约束：不在这里点名，PackageManager
+             一律当它没装（getLaunchIntentForPackage 返回 null，不报错）。
+             ⚠️ 和 Bundled.ITEMS / NativeBridge.ALLOWED_APPS 是同一份，三处一起改。 -->
+
         <!-- 钉钉（0.52.1 v12）。学校在钉钉里发通知，酱菜通要能：
              ① 判断装没装（`hasApp`）、② 一键拉起来（`openApp`）。
              `rimet` 是官方通用版，`rimet.zzhy` 是**江财专有版**（学校手机上
@@ -168,7 +184,9 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="true">
+        android:networkSecurityConfig="@xml/network_security_config">
+        <!-- 2026-12-01：usesCleartextTraffic="true" 换成上面的白名单配置 ——
+             只对校内域名（jxufe.edu.cn / jxufe.cn）放行明文，其余一律禁。 -->
 
         <activity
             android:name=".MainActivity"
@@ -211,6 +229,27 @@
                 <data android:scheme="jct" android:host="water" />
             </intent-filter>
         </activity>
+
+        <!-- 千恋万花登录页：不导出，只有 App 自己能拉起。 -->
+        <activity
+            android:name=".CgLoginActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 相册挑图：起来就拉系统相册，选完缩到 1200px 存私有目录，
+             网页通过 AndroidCg.image() 取。不导出。 -->
+        <activity
+            android:name=".CgImageActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 点开千恋万花组件时申请通知 + 悬浮窗权限；透明无界面。 -->
+        <activity
+            android:name=".CgPermActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- 办事入口点进去之后的窗口（App 内 WebView，带门户 cookie）。
              不导出：只有 App 自己能拉起它，别的应用调不动 ——
@@ -282,6 +321,14 @@
             android:name=".AutoJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- ===== 千恋万花后台跑步（2026-12-02 恢复）=====
+             常驻通知 + PARTIAL_WAKE_LOCK，切后台/锁屏时计时不被系统掐掉。
+             exported=false：只有本 App 能启动。 -->
+        <service
+            android:name=".CgRunService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- ===== 钉钉通知（0.52.1 v12）=====
              🔴 这个组件**不是**我们主动启动的：用户必须在系统设置里勾上

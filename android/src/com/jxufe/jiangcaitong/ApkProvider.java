@@ -34,11 +34,16 @@ public class ApkProvider extends ContentProvider {
     public static final String MIME = "application/vnd.android.package-archive";
 
     /**
-     * 只借这一类名字。🔴 必须钉死成 `jiangcaitong-<数字.数字>.apk`：
-     *    名字是从 JS 传进来的字符串，不卡死就能拼出 `..%2F` 之类的越界路径，
-     *    变成「网页让装哪个文件就装哪个文件」。
+     * 只借这两类名字：
+     *   `jiangcaitong-<数字.数字>.apk`  自己下载的更新包（U125）
+     *   `bundled-<小写字母数字>.apk`    随包内置的第三方安装包（2026-11-30）
+     *
+     * 🔴 名字是网页传进来的字符串，不钉死就能拼出 `..%2F` 之类的越界路径，
+     *    变成「网页让装哪个文件就装哪个文件」。第二类只放小写字母数字，
+     *    没有点、没有斜杠，穿越不了目录。
      */
-    private static final String NAME_RE = "jiangcaitong-[0-9]+(\\.[0-9]+){0,2}\\.apk";
+    private static final String NAME_RE =
+            "(jiangcaitong-[0-9]+(\\.[0-9]+){0,2}|bundled-[a-z0-9]{2,16})\\.apk";
 
     /** 安装包放哪。下载方（NativeBridge）和读取方必须走同一个方法。 */
     public static File dir(Context c) {

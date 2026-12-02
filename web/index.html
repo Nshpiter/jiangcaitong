@@ -359,70 +359,6 @@
 
        🔴 这一页**不需要登录**。六个源都是学校各部门的公开网页，
           没绑教务账号也能看 —— 刚装完 App 的人至少有个东西是能用的。 -->
-  <section class="page" id="page-notice" hidden>
-    <header class="pagehead">
-      <!-- 0.38.0 补的。公告是从「功能」页进来的一行入口，是个**子页**，
-           可它原来只有右上角一颗刷新 —— 用户进来之后找不到出去的路
-           （网页版没有安卓那个返回键）。子页一律要有可见的返回。 -->
-      <button class="ghost-btn back" id="ntBack" aria-label="返回功能">
-        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
-      </button>
-      <h1>公告</h1>
-      <button class="ghost-btn" id="ntRefresh" aria-label="刷新公告">
-        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
-      </button>
-    </header>
-
-    <div class="scroll">
-      <!-- ===== 消息提醒（0.52.1 v12 起：钉钉 / 完美校园）=====
-           两家都读不到里面的数据，唯一能拿到的是**系统通知栏**那一条。所以这一块
-           不是"接入了钉钉"，而是"把推送里的那句话抄一份放这里"。
-           钉钉：学校用的是专有版（图标叫「江西财经大学」，包名 rimet.zzhy）；
-           完美校园：它的「校园卡通知」里就带消费金额和余额。
-
-           🔴 整块默认 hidden，只有原生侧真的存在这个能力（`NativeApi.ding.state()`
-              不是 null）才显示。网页版、老 APK 上它一个像素都不占。
-           🔴 文案不写"授权后可以读取您的通知"这种笼统说法 —— 用户要能一眼看出
-              我们只抄钉钉、只存本机。 -->
-      <div class="dingbox" id="dingBox" hidden>
-        <div class="dinghd">
-          <i class="dingico" aria-hidden="true">讯</i>
-          <div class="dingtx">
-            <b>消息提醒</b>
-            <span id="dingSub"></span>
-          </div>
-          <button class="dingact" id="dingAct" type="button"></button>
-        </div>
-        <div class="dinglist" id="dingList" hidden></div>
-      </div>
-
-      <!-- 分类 chip。数字是**这一层有几条**，让用户先看到分布：
-           大部分时候「要办事」二十几条、「影响出行」两三条，
-           一眼就知道哪些该看、哪些可以略过。 -->
-      <div class="chips" id="ntChips" hidden></div>
-
-      <!-- 「6 个来源 · 52 条 · 10-20 15:30 更新」。
-           来源数和条数都要露出来 —— 少一个源的时候用户得能发现，
-           不然「今天怎么只有 3 条」会被当成「学校没发通知」。 -->
-      <div class="ntsum" id="ntSum" hidden></div>
-
-      <!-- 有源没取到时单独警告一行。绝不安静地少一块。 -->
-      <div class="ntwarn" id="ntWarn" hidden></div>
-
-      <div class="exloading" id="ntLoading" hidden>正在从学校各部门的网站取公告…</div>
-
-      <div class="empty" id="ntEmpty" hidden>
-        <div class="empty-ico">
-          <svg viewBox="0 0 24 24"><path d="M4 10v4a1 1 0 0 0 1 1h2.5L14 19V5L7.5 9H5a1 1 0 0 0-1 1z"/><path d="M17.5 8.5a5 5 0 0 1 0 7"/></svg>
-        </div>
-        <h2 id="ntEmptyTitle">还没取到公告</h2>
-        <p id="ntEmptyText">公告来自学校各部门的公开网页，不需要登录。</p>
-        <button class="btn primary" id="ntRetry">再试一次</button>
-      </div>
-
-      <div class="ntlist" id="ntList" hidden></div>
-    </div>
-  </section>
 
   <!-- ================= 校历 ================= -->
   <!-- 为什么单独一页而不是塞进课表：课表回答「今天上什么」，校历回答
@@ -1035,182 +971,19 @@
       </div><!-- /#lifeDetailMask -->
       </div><!-- /#lifeWidgets -->
 
-      <!-- 2026-11-24：原「学校的事」组件已删（用户：「还没做好，去掉」）。
-           校园服务二级页 #page-services 仍留在文件里，但没有入口了。 -->
-
-      <!-- 2026-11-23：原来这里有一张卡，两行入口 ——「校园公告」和「校园服务」。
-           两样在江财都没有对应系统，整张卡删掉了：
-             · 公告：6 个源全是上游学校的站，江财的公告页结构不同，要重写解析；
-             · 校园服务：整页是上游学校的智慧门户（一卡通余额 + 19 个办事入口）。
-           页面本身（#page-notice / #page-services）暂时留在文件里但已无入口 ——
-           删掉整页要连带删几千行数据层，留到出包验证之后再做一轮。
-           电费 / 网费另说：江财在「智慧江财」微信小程序里，见下面 dirPay。 -->
+      <!-- 1.0.9：校园服务二级页 #page-services 整页删除。
+           2026-11-23 它的入口行就删了（江财没有智慧门户，一卡通余额和
+           19 个办事入口都取不到），页面挂了两周没人能进来；
+           且里面的「学校的其他事」dirCard（缴费/报修/座位/图书馆借阅）
+           只有从这一页才进得来 —— 同属死 UI，一起清了。
+           缴费的查询 API（CwApi）保留：「账号管理」页的状态刷新还在用。
+           相关 JS 数据层（renderCampus / loadCampus / CAMPUS / 余额提醒）
+           同步删除 —— 原来 renderCampus 还挂在生活页 tab 上，
+           每次切生活页都在对不存在的 #cpOff 抛 TypeError，一并修掉。 -->
     </div>
   </section>
   <!-- /生活 -->
 
-  <!-- ================= 校园服务（二级页）=================
-       从「功能」页那一行进来。为什么单独一页：这一块展开就是半屏（门户、一卡通、
-       19 个办事入口），而「功能」页的主体是接水和积分任务 —— 低频的东西
-       不该把高频的挤出去。用户 2026-11-08：「校园服务做成二级界面也做一下吧」。
-       ⚠️ 底部 tab 仍亮「功能」（SUB_PARENT.services = 'campus'），返回也回那里；
-          它本来就属于那个 tab 的一件事，不是第 6 个 tab。 -->
-  <section class="page" id="page-services" hidden>
-    <header class="pagehead">
-      <button class="ghost-btn back" id="svBack" aria-label="返回生活">
-        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
-      </button>
-      <h1>校园服务</h1>
-      <button class="ghost-btn" id="svRefresh" aria-label="刷新">
-        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
-      </button>
-    </header>
-
-    <div class="scroll">
-      <div id="cpMoreBox" hidden>
-        <div id="cpOff">
-          <div class="card cp-card">
-            <h2>连接智慧门户</h2>
-            <p class="sub">一卡通、请假、第二课堂等 19 个入口都在这里。</p>
-            <p class="sub small">密码和教务系统不一样，要单独连一次。</p>
-            <button class="btn primary block" id="cpConnect">连接门户</button>
-          </div>
-        </div>
-
-        <!-- 已连门户 -->
-        <div id="cpOn" hidden>
-          <!-- 门户过期、但本机还存着上次的数据时出现。
-               🔴 以前这种情况会把整块内容藏起来换成「连接门户」——
-                  用户看到的是「数据没了」，其实只是「门票过期了」。
-                  现在数据照常显示，只在这里标一下它有多旧。 -->
-          <div class="card warncard" id="cpExpired" hidden>
-            <h2>门户登录过期了</h2>
-            <p class="sub" id="cpExpiredTxt">下面是上次拿到的数据，余额可能不是最新的。</p>
-            <button class="btn primary block" id="cpReconnect">重新连接门户</button>
-          </div>
-
-          <div class="card ykt">
-            <div class="ykt-top">
-              <span class="ykt-k">一卡通余额</span>
-              <span class="ykt-t" id="yktTime">—</span>
-            </div>
-            <div class="ykt-bal"><b id="yktBal">—</b><span>元</span></div>
-            <!-- 余额随时会变，所以这行必须说清楚「这个数字是什么时候的」。
-                 有缓存、又没连网刷新过的时候才出现。 -->
-            <p class="sub small ykt-at" id="yktAt" hidden></p>
-            <!-- 余额低的时候常驻一条，**不弹窗**：弹窗会被点掉，而「快没钱了」
-                 这件事需要在你想起来的时候还看得见。充值后自然消失。 -->
-            <p class="lowbal" id="yktLow" hidden></p>
-            <!-- 余额提醒的入口就放在余额卡里（2026-10-22 用户要求）。
-                 以前在「我的 → 设置」，问题是：想调阈值的时候人正看着余额，
-                 却要去另一个页面找。放在这里，阈值和它管的那个数字在同一张卡上。 -->
-            <button class="row tap" id="yktAlert">
-              <span class="k">余额提醒</span>
-              <span class="rowend">
-                <span class="v muted" id="yktAlertV">低于 20 元时提醒</span>
-                <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-              </span>
-            </button>
-            <button class="row tap" id="yktMore">
-              <span class="k">消费明细</span>
-              <span class="rowend">
-                <span class="v muted" id="yktCount">—</span>
-                <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-              </span>
-            </button>
-            <!-- 明细就地展开，不再弹一层：这里没有别的操作，
-                 弹出去反而多一次「返回」。 -->
-            <div class="ykt-list" id="yktList" hidden></div>
-          </div>
-
-          <div class="card cp-card">
-            <!-- 19 个办事入口一年用不了几次（请假、第二课堂、打印中心…），
-                 默认折起来，只留一行「办事入口 · 19 个」。
-                 用户 2026-10-30：「校园页的绝大部分功能使用频率都极低」——
-                 高频的东西不该被这一屏的低频入口挤到下面去。
-                 ⚠️ 折起来不等于藏起来：`.appitem` 仍在 DOM 里（判据按数量算），
-                    只是 `#cpAppsBox` 带 hidden。 -->
-            <button class="row tap" id="cpAppsToggle" aria-expanded="false">
-              <span class="k">办事入口</span>
-              <span class="rowend">
-                <span class="v muted" id="cpAppsN">—</span>
-                <svg class="rowico cpchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-              </span>
-            </button>
-            <div id="cpAppsBox" hidden>
-              <!-- 这两句话**必须不一样**，因为两条路真的不一样（见 app.js 的 openApp）：
-                   APK 0.6.0 起在 App 内开 WebView，门户的 cookie 一起带过去，
-                   CAS 认得出人 ⇒ 不用再登；
-                   网页版只能新开标签页，那是另一个 cookie 罐子 ⇒ 第一次要再登。
-                   以前这里统一写「在 App 里打开、不用再输密码」，是假的，改掉。
-                   ⚠️ 以后再改这句，记得两边一起改 —— applyEnvTexts 只搬 data-app。 -->
-              <p class="sub small"
-                 data-app="点击直接进入，无需重新登录。">浏览器打开，第一次要再登一次。</p>
-              <div class="applist" id="cpApps"></div>
-            </div>
-          </div>
-          <!-- 0.39.1：「重新登录门户 / 断开门户」这两行删掉了。
-               用户原话：「删除东西的功能你做的实在是显眼过头了……还容易让用户误触」。
-               断开是一学期也用不上一次的动作，却占着两张整行，还挨着常用入口。
-               现在一个系统只有一个断开处 ——「我的 → 账号管理」，那一页本来就写着
-               「只回答两件事：连没连上、怎么连/怎么断」。过期重连也走那儿。 -->
-        </div>
-
-        <p class="cpnote" id="cpNote">
-          只读取，不会代替你提交任何申请。
-        </p>
-      </div>
-
-      <!-- ============ 学校的其他事（2026-11-16）============
-           清点了一遍学校散在各处的线上服务：教务、成绩、一卡通、饮水、学习通
-           这些已经有自己的一屏。剩下的分成两半：
-
-           · 缴费 —— 财务处的「校园统一支付平台」（学费、住宿费、空调电费都在
-             里面，公网 http 可达）。这一格**有数据**：
-             它有一套对外接口，`mobile/cwcfw.py` 与 native.js 的 `CwApi`
-             各实现一份，查得到欠费合计、明细、房间电费余额。
-           · 图书馆官网 —— 能直接开，登录还是网页自己来。
-           · 只能在公众号里的两个 —— 报修要扫动态码、座位要在馆内签到，
-             所以点开是**步骤**，不是数据。
-           以前它们连「在哪办」都没地方看 —— 用户只能翻聊天记录找公众号。
-
-           🔴 不许假装成功能：报修和座位那两格，弹层里不许出现任何金额。
-              缴费那格能写数，是因为数**真读到了**（2026-11-16 起）。
-              读不到时写「直接打开」，不写 0 —— 「没读到」和「不欠」是两件事。
-           🔴 不放进 `#cpMoreBox`：那个块要连门户才出现，而这四件事
-              和门户登录没有关系 —— 没连门户的人也交学费、也要报修。
-           🔴 缴费平台是 **http**（跟教务一样，学校没开 443）。WebView 能开，
-              但别指望 https —— 地址写死 `http://`。 -->
-      <div class="card cp-card" id="dirCard">
-        <h2>学校的其他事</h2>
-        <!-- 🔴 别写成「这几件事都只在公众号里，应用内打不开」——
-             缴费和借阅这两格是能直接开的，那句话会和它们当场打架
-             （2026-11-16 第一版就是这么写的，发出去之前发现）。 -->
-        <p class="sub">欠费能查到；报修和座位在公众号。</p>
-        <!-- 2026-11-16：四行竖排撑爆了这一屏（`check_one_screen` 量到
-             626 / 594，要滑 32px），改成 2×2 的格子 —— 省 40px，
-             而且四件事一眼全看见，比四行更好扫。 -->
-        <div class="dirgrid">
-          <!-- 第一格的小字是**唯一**放欠费金额的地方（`cwPaintCell` 写它）。
-               🔴 标题写「缴费」不写「电费和学费」：这个小字只有学费和住宿费，
-                  写成「电费和学费 · 欠 800」，用户会以为电费也欠 800。
-                  电费在弹层里单独一行，按房间查。 -->
-          <button type="button" class="dircell" id="dirPay">
-            <b>缴费</b><span>直接打开</span>
-          </button>
-          <button type="button" class="dircell" id="dirFix">
-            <b>宿舍报修</b><span>后勤</span>
-          </button>
-          <button type="button" class="dircell" id="dirSeat">
-            <b>图书馆座位</b><span>预约</span>
-          </button>
-          <button type="button" class="dircell" id="dirLib">
-            <b>图书馆借阅</b><span>直接打开</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  </section>
 
   <section class="page" id="page-me" hidden>
     <!-- 数据台入口（0.49.0 v4，只有测试版才有）：
@@ -1555,6 +1328,14 @@
         </button>
         <button class="row tap" id="rowMisc">
           <span class="k">清除本机缓存</span>
+          <span class="rowend">
+            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </span>
+        </button>
+        <!-- 复制诊断信息（2026-12-01）：原来只在「关于」弹层里，抓日志给插件作者
+             要先进关于再复制，太深。提一层到设置卡里，和「关于」里那颗同一个功能。 -->
+        <button class="row tap" id="rowDiag">
+          <span class="k">复制诊断信息</span>
           <span class="rowend">
             <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </span>

@@ -101,8 +101,13 @@ CNB_APK_NAME = "酱菜通.apk"
 #    现在 sync_version() 会在打包前把这两处按这里的值重写（见那个函数的注释）。
 # CI（.github/workflows/release.yml）用环境变量从 tag 注入版本；本地打包用写死的值。
 # 🔴 versionCode 公式 = 主*10000 + 次*100 + 修订（tag v1.2.3 → 10203）。
-VERSION_NAME = os.environ.get("JCT_VERSION_NAME", "1.0.8")
-VERSION_CODE = int(os.environ.get("JCT_VERSION_CODE", "15"))
+VERSION_NAME = os.environ.get("JCT_VERSION_NAME", "1.0.7")
+# 🔴 2026-11-30：这里原来写的是 11，而 1.0.7 第一版测试包是用 12 打出去的
+#    （工作记录里的命令也是 12，harmony/AppScope/app.json5 也是 12）。
+#    直接跑 `python build_apk.py` 会打出一个 versionCode 更小的包 —— 手机上
+#    覆盖安装直接失败（"应用未安装"），而且不会说明原因。默认值跟实际发布的
+#    对齐，别再让下一个人踩这一下。
+VERSION_CODE = int(os.environ.get("JCT_VERSION_CODE", "12"))
 PKG = "com.jxufe.jiangcaitong"
 
 # 2026-11-01：`--debug` 让 APK 带 debuggable=true（aapt2 的 --debug-mode）。

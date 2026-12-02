@@ -268,7 +268,10 @@
         url: urls[0],
         urls: urls,
         notes: notes.slice(0, 30).map(function (s) { return String(s).slice(0, 200); }),
-        source: u
+        source: u,
+        /* 2026-12-01：清单里的 sha256（打包脚本写进来的）。透传给原生，
+         * 下载完成后先核对再装。老清单没这个字段就是空串 = 不核对。 */
+        sha256: String(j.sha256 || j.apkSha256 || '').toLowerCase().slice(0, 64)
       };
     }).catch(function () { if (timer) clearTimeout(timer); return null; });
   }
@@ -1967,356 +1970,8 @@
     return out;
   }
 
-  // ------------------------------------------------------------- 校园公告
-  //
-  // 网页版走 bridge.py 的 notice.py；APK 里没有 Python，所以这一份是它的
-  // **逐条对照实现**。两边返回的 JSON 必须一模一样（app.js 只认一套）：
-  //   {ok, at, cached, total, items:[{title,url,date,source,dept,keep,tier,tags,drop}],
-  //    failed:[{source,status,count}], sources:N}
-  //
-  // 🔴 公告跟教务系统那套**完全无关**：六个源都是学校各部门的公开网页，
-  //    不需要登录、不需要 cookie、也不能带任何凭据。
-  //    所以这里一律用很小的请求间隔 —— 1.2 秒那是为了别把同一个教务系统
-  //    打疼，而这里是 6 个不同域名各一次。
-
-  var NOTICE_GAP = 220;
-  var NOTICE_TTL = 30 * 60 * 1000;
-  var noticeCache = { at: 0, data: null };
-
-  // 选源时先看栏目还在不在更新：教务处「教务通知」「教学通知」都停在 2023 年，
-  // 停更栏目留着只会让公告栏看起来像坏了。
-  // 江财公告源尚未接入，以下 6 条均为占位；/api/notice 目前在「我的/功能」页没有入口。
-  var NOTICE_SOURCES = [
-    ['校级通知', 'https://www.jxufe.edu.cn/xwzx/tzgg.htm', '学校'],
-    ['学籍通知', 'https://jwc.jxufe.edu.cn/xjgl/xjtz.htm', '教务处'],
-    ['实践通知', 'https://jwc.jxufe.edu.cn/sjjx/sjtz.htm', '教务处'],
-    ['团委通知', 'https://tuanwei.jxufe.edu.cn/tzgg.htm', '团委'],
-    ['后勤动态', 'https://hqfwzgs.jxufe.edu.cn/', '后勤管理处'],
-    ['信息中心', 'https://xxglzx.jxufe.edu.cn/xwzx/tzgg.htm', '信息管理中心']
-  ];
-  // 详情只允许抓校内域名。否则 ?u=http://evil/... 就成了
-  // 「让用户的手机替我访问内网」的一个洞。
-  var NOTICE_HOSTS = ['jxufe.edu.cn'];
-
-  var N_DROP = [
-    ['附小', ['附小', '附属小学', '幼儿园']],
-    ['值班表', ['值班表']],
-    ['会议新闻', ['工作会议', '教学例会', '工作例会', '见面交流会', '座谈会',
-                  '调研交流', '来校调研']],
-    ['采购招标', ['采购公告', '中标', '招标', '询价']],
-    ['党建公示', ['代表候选人', '党支部', '党委会', '民主生活会', '述职']],
-    ['继续教育', ['继续教育招生', '成人教育招生', '自考招生']]
-  ];
-  var N_IMPACT = ['割接', '停水', '停电', '断网', '封楼', '封闭', '闭馆', '维修',
-                  '检修', '调休', '停课', '暂停开放', '交通管制', '禁行', '施工',
-                  '停运', '临时调整'];
-  var N_ACTION = ['报名', '缴费', '申报', '提交', '补办', '办理', '确认', '注册',
-                  '选课', '转专业', '分流', '评教', '申请', '领取', '资格审核',
-                  '资格审查', '学籍异动', '毕业论文', '实习', '学业警示', '学生证',
-                  '医保', '参保', '团籍', '推优'];
-  var N_ACTIVITY = ['校庆', '庆典', '晚会', '比赛', '竞赛', '讲座', '报告会', '展览',
-                    '文化节', '运动会', '演出', '招募', '社团', '升旗', '论坛',
-                    '沙龙', '典礼', '开放日', '发放', '餐券', '福利', '月饼', '慰问',
-                    '志愿服务', '社会实践', '表彰'];
-  var N_COHORT = ['新生', '毕业生', '本科生', '团员', '党员', '实习生', '在校生',
-                  '学生', '同学', '2026级', '2027届', '2026届', '2025级', '全校师生'];
-
-  function nHasAny(title, kws) {
-    for (var i = 0; i < kws.length; i++) if (title.indexOf(kws[i]) >= 0) return true;
-    return false;
-  }
-
-  /** 与 notice.py 的 classify() 同规则，返回 {keep, tier, tags, drop}。
-   *  层级：impact / action / activity / other / drop。 */
-  function nClassify(title) {
-    for (var i = 0; i < N_DROP.length; i++) {
-      if (nHasAny(title, N_DROP[i][1])) {
-        return { keep: false, tier: 'drop', tags: [], drop: N_DROP[i][0] };
-      }
-    }
-    if (nHasAny(title, N_IMPACT)) return { keep: true, tier: 'impact', tags: ['影响出行'], drop: '' };
-    if (nHasAny(title, N_ACTION)) return { keep: true, tier: 'action', tags: ['要办事'], drop: '' };
-    if (nHasAny(title, N_ACTIVITY)) return { keep: true, tier: 'activity', tags: ['活动'], drop: '' };
-    // 「学生 / 同学」这类受众词只用来兜住剩下的，不单独打标签 ——
-    // 打上去等于每条都挂一个「学生」，等于没分类。
-    return { keep: true, tier: 'other', tags: [], drop: '' };
-  }
-
-  function nPad2(n) { return (n < 10 ? '0' : '') + n; }
-
-  var N_DATE_RE = /(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})/;
-
-  function nUnescape(s) {
-    var t = document.createElement('textarea');
-    t.innerHTML = String(s == null ? '' : s);
-    return t.value;
-  }
-
-  /** 去标签 + 反转义 + 去首尾空白。和 notice.py 的 _clean() 同义。 */
-  function nCleanText(s) {
-    return nUnescape(String(s == null ? '' : s).replace(/<[^>]+>/g, '')).trim();
-  }
-
-  function nFmtDate(m) {
-    return m[1] + '-' + nPad2(+m[2]) + '-' + nPad2(+m[3]);
-  }
-
-  /** 链接附近的日期。**先看链接后面，再看前面** —— 顺序不能反。
-   *  校级站的列表是 `<li><a …>标题</a><span>2026-10-09</span></li>`，
-   *  先看前面的话窗口左边会命中**上一条**的日期，整列日期集体错位一行，
-   *  而且看上去完全正常（每条都有日期、格式也对）。 */
-  function nDateAround(html, start, end) {
-    var m = N_DATE_RE.exec(nCleanText(html.slice(end, end + 300)));
-    if (!m) m = N_DATE_RE.exec(nCleanText(html.slice(Math.max(0, start - 300), start)));
-    return m ? nFmtDate(m) : '';
-  }
-
-  function nAbsUrl(href, base) {
-    try { return new URL(href, base).href; } catch (e) { return ''; }
-  }
-
-  /** 列表页 → 条目。按**链接形状**找（/info/数字/数字.htm），不按容器找：
-   *  六个部门站的模板不一样，按容器写要写六个解析器。
-   *
-   *  🔴 这里刻意用正则扫原始 HTML，而不是 DOMParser —— 必须和 notice.py 的
-   *     parse_list 是**同一个算法**。用 DOM 的「往上找祖先」写法看着更漂亮，
-   *     但它和 Python 取日期的边界不一样（实测校级站 6/9 条日期不一致），
-   *     结果就是「网页版日期对、手机上错一行」，而且两边都不报错。
-   */
-  function nParseList(html, base) {
-    var re = /href="([^"]*?info\/\d+\/\d+\.htm)"/gi;
-    var out = [], seen = {};
-    var m;
-    while ((m = re.exec(html)) !== null) {
-      var url = nAbsUrl(m[1], base);
-      if (!url || seen[url]) continue;
-      var tail = html.slice(m.index, m.index + 400);
-      var tm = /title="([^"]{4,120})"/.exec(tail);
-      var title;
-      if (tm) {
-        title = nCleanText(tm[1]);
-      } else {
-        var am = /<a[^>]*>([\s\S]*?)<\/a>/i.exec(tail);
-        title = am ? nCleanText(am[1]) : '';
-      }
-      if (title.length < 5) continue;
-      seen[url] = 1;
-      out.push({ title: title, url: url, date: nDateAround(html, m.index, m.index + m[0].length) });
-    }
-    return out;
-  }
-
-  /** 正文 → 纯文本，块级元素之间补换行。
-   *  🔴 必须保留换行：后面抠「时间 / 地点」全靠一行一行的结构，
-   *     textContent 拍平成一整行之后，所有标签都黏在一起。 */
-  function nStripBody(html) {
-    var s = String(html || '')
-      .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, '')
-      .replace(/<br\s*\/?>|<\/p>|<\/div>|<\/li>|<\/tr>|<\/h\d>/gi, '\n')
-      .replace(/<[^>]+>/g, '');
-    return nUnescape(s);
-  }
-
-  var N_PAIR_SRC = '([\\u4e00-\\u9fa5]{2,8})[：:]\\s*([^：:]{1,60}?)(?=\\s+[\\u4e00-\\u9fa5]{2,8}[：:]|$)';
-  // 「发布时间」「更新时间」「浏览次数」不是活动时间。教务处的页面把这两件事
-  // 写在同一行（发布时间：2026-10-20文章来源：实践教学科），只按「标签里有
-  // 『时间』」去取，会把**发布日期**当成活动时间显示出来 —— 比不显示更坏。
-  var N_SKIP_LABEL = ['发布', '更新', '浏览'];
-
-  function nPickPair(lines, want) {
-    for (var i = 0; i < lines.length; i++) {
-      var re = new RegExp(N_PAIR_SRC, 'g');
-      var m;
-      while ((m = re.exec(lines[i])) !== null) {
-        var skip = false;
-        for (var k = 0; k < N_SKIP_LABEL.length; k++) {
-          if (m[1].indexOf(N_SKIP_LABEL[k]) >= 0) { skip = true; break; }
-        }
-        if (skip) continue;
-        for (var w = 0; w < want.length; w++) {
-          if (m[1].indexOf(want[w]) >= 0) return m[2].trim();
-        }
-      }
-    }
-    return '';
-  }
-
-  function nGrabNext(lines, labels, span) {
-    span = span || 3;
-    for (var i = 0; i < lines.length; i++) {
-      var l = lines[i];
-      if (l.length > 24) continue;
-      var skip = false;
-      for (var k = 0; k < N_SKIP_LABEL.length; k++) {
-        if (l.indexOf(N_SKIP_LABEL[k]) >= 0) { skip = true; break; }
-      }
-      if (skip) continue;
-      var hit = false;
-      for (var w = 0; w < labels.length; w++) if (l.indexOf(labels[w]) >= 0) { hit = true; break; }
-      if (!hit) continue;
-      var buf = [];
-      for (var n = i + 1; n <= i + span && n < lines.length; n++) {
-        if (/^[一二三四五六七八九十]+、/.test(lines[n])) break;
-        buf.push(lines[n]);
-      }
-      if (buf.length) return buf.join(' ').slice(0, 140);
-    }
-    return '';
-  }
-
-  // 正文从哪一句开始：不同部门模板不一样，教务处直接就是「各学院：」，
-  // 少了这一项那一大批通知的摘要会整篇为空。
-  var N_BODY_START = /(各有关单位|各部门|各单位|各学院|各系|各教学单位|各二级学院|全校师生|全体学生|各位同学|同学们)/;
-  var N_BODY_END = /(下一条|上一条|关闭窗口|版权所有|ICP备|浏览次数)/;
-
-  function nParseArticle(html) {
-    var raw = nStripBody(html).split('\n');
-    var lines = [];
-    for (var i = 0; i < raw.length; i++) {
-      var t = raw[i].replace(/^[\s\u00a0]+|[\s\u00a0]+$/g, '');
-      if (t) lines.push(t);
-    }
-
-    var dept = '', pub = '';
-    for (var j = 0; j < lines.length && j < 400; j++) {
-      var m = /(?:日期|发布时间|发布日期)[：:]\s*(20\d{2}-\d{2}-\d{2})/.exec(lines[j]);
-      if (m) pub = m[1];
-      var m2 = /(?:作者|文章来源|来源)[：:]\s*(\S{2,30})/.exec(lines[j]);
-      if (m2 && !dept) dept = m2[1];
-      if (pub && dept) break;
-    }
-
-    var when = nPickPair(lines, ['时间']) ||
-               nGrabNext(lines, ['活动时间', '举办时间', '会议时间', '报名时间', '活动日期', '时间']);
-    var where = nPickPair(lines, ['地点', '场地']) ||
-                nGrabNext(lines, ['活动地点', '举办地点', '会议地点', '活动场地', '地点']);
-    if (!when) {
-      for (var k = 0; k < lines.length; k++) {
-        var m3 = /\d{1,2}\s*月\s*\d{1,2}\s*日[^\n]{0,40}?\d{1,2}\s*[:：]\s*\d{2}/.exec(lines[k]);
-        if (m3) { when = m3[0].slice(0, 140); break; }
-      }
-    }
-
-    // 正文摘要：跳过导航（前面几十行全是栏目名），从问候语之后取。
-    // ⚠️ 不能光看「句子里有没有『各单位』」—— 正文中间会出现
-    //    「（二）各单位组织讲解」这种句子，一匹配就从那儿开始截。
-    var body = [], started = false;
-    for (var a = 0; a < lines.length; a++) {
-      if (!started) {
-        if (N_BODY_START.test(lines[a]) && (lines[a].length <= 30 || /^(各|全体|各位)/.test(lines[a]))) {
-          started = true;
-        }
-        continue;
-      }
-      if (N_BODY_END.test(lines[a])) break;
-      if (lines[a].length >= 8) body.push(lines[a]);
-      if (body.join('').length > 500) break;
-    }
-
-    if (!body.length) {
-      // 兜底：从「发布时间 / 文章来源」那行之后开始，至少别让界面
-      // 显示成「这篇文章没有正文」。
-      var metaI = -1;
-      for (var b = 0; b < lines.length; b++) {
-        if (/(发布时间|文章来源|发布日期|日期[：:])/.test(lines[b])) { metaI = b; break; }
-      }
-      if (metaI >= 0) {
-        for (var c = metaI + 1; c < lines.length; c++) {
-          if (N_BODY_END.test(lines[c])) break;
-          if (lines[c].length >= 8) body.push(lines[c]);
-          if (body.join('').length > 500) break;
-        }
-      }
-    }
-
-    return { publish: pub, dept: dept, when: when, where: where,
-             summary: body.join('\n').slice(0, 500) };
-  }
-
-  async function nFetchList(limit, force) {
-    var now = Date.now();
-    if (!force && noticeCache.data && now - noticeCache.at < NOTICE_TTL) {
-      var copy = JSON.parse(JSON.stringify(noticeCache.data));
-      copy.cached = true;
-      return copy;
-    }
-
-    var all = [], failed = [];
-    for (var i = 0; i < NOTICE_SOURCES.length; i++) {
-      var name = NOTICE_SOURCES[i][0];
-      var url = NOTICE_SOURCES[i][1];
-      var dept = NOTICE_SOURCES[i][2];
-      var r = null;
-      // 单个源失败绝不能拖垮整体：6 个源坏 1 个，另外 5 个照样要出内容。
-      try { r = await http('GET', url, '', '', NOTICE_GAP); } catch (e) { r = null; }
-      var items = (r && r.status === 200) ? nParseList(r.body, url) : [];
-      if (!r || r.status !== 200 || !items.length) {
-        // 🔴 失败要往上报，不能安静地少一块 —— 否则「今天只有 3 条」
-        //    看不出是「真的只有 3 条」还是「5 个源没取到」。
-        failed.push({ source: name, status: (r && r.status) || 0, count: items.length });
-      }
-      for (var j = 0; j < items.length; j++) {
-        var it = items[j];
-        it.source = name;
-        it.dept = dept;
-        var cls = nClassify(it.title);
-        it.keep = cls.keep;
-        it.tier = cls.tier;
-        it.tags = cls.tags;
-        it.drop = cls.drop;
-        all.push(it);
-      }
-    }
-
-    var uniq = [], seen = {};
-    for (var k = 0; k < all.length; k++) {
-      var key = all[k].url.split('/info/').pop();
-      if (seen[key]) continue;
-      seen[key] = 1;
-      uniq.push(all[k]);
-    }
-    uniq.sort(function (x, y) {
-      return String(y.date || '0000').localeCompare(String(x.date || '0000'));
-    });
-
-    var kept = [];
-    for (var q = 0; q < uniq.length; q++) if (uniq[q].keep) kept.push(uniq[q]);
-
-    var data = {
-      ok: true,
-      at: Math.floor(now / 1000),
-      cached: false,
-      total: uniq.length,
-      items: kept.slice(0, limit),
-      failed: failed,
-      sources: NOTICE_SOURCES.length - failed.length
-    };
-    noticeCache = { at: now, data: data };
-    return JSON.parse(JSON.stringify(data));
-  }
-
-  async function nFetchDetail(url) {
-    var host = '';
-    try { host = new URL(url).hostname.toLowerCase(); } catch (e) { host = ''; }
-    var okHost = false;
-    for (var i = 0; i < NOTICE_HOSTS.length; i++) {
-      var h = NOTICE_HOSTS[i];
-      if (host === h || host.slice(-(h.length + 1)) === '.' + h) { okHost = true; break; }
-    }
-    if (!okHost) return { ok: false, error: '只能查看校内站点的通知' };
-
-    var r = null;
-    try { r = await http('GET', url, '', '', NOTICE_GAP); } catch (e) {
-      return { ok: false, error: '打开通知失败：' + e };
-    }
-    if (!r || r.status !== 200) {
-      return { ok: false, error: '通知未打开，请稍后再试' };
-    }
-    var d = nParseArticle(r.body);
-    d.ok = true;
-    d.url = url;
-    return d;
-  }
+  /* 2026-12-01：原「校园公告」数据层整块删除 —— 6 个源是上游学校的站，
+     江财的源从未接入，/api/notice 一直是占位。页面已随同轮删除。 */
 
   // ------------------------------------------------------------- 智慧门户
   //
@@ -9536,19 +9191,6 @@
           one.ok = true;
           return one;
         }
-        // 校园公告：抓的是学校各部门的**公开页面**，所以不校验凭据。
-        // 这也是有意的 —— 公告是唯一「没绑教务账号也能看」的栏目。
-        if (path === '/api/notice') {
-          var lim = parseInt(q.limit, 10);
-          if (!(lim >= 1)) lim = 60;
-          if (lim > 200) lim = 200;
-          return await nFetchList(lim, q.force === '1');
-        }
-        if (path === '/api/notice/detail') {
-          var u = String(q.u || '').trim();
-          if (!u) return { ok: false, error: '通知打不开，请重试' };
-          return await nFetchDetail(u);
-        }
         // ---------------- 检查更新（只读公开清单）----------------
         if (path === '/api/update/check') {
           return await updCheck(body && body.urls);
@@ -9684,10 +9326,11 @@
      *    文件其实是 .apk。交给浏览器，手机下载器按类型补后缀，用户拿到一个
      *    「压缩包」，装了没反应。这里把名字和类型都写死，跟服务端无关。
      */
-    downloadApk: function (url, name) {
+    downloadApk: function (url, name, sha256) {
       try {
         if (!(window.Android && typeof Android.downloadApk === 'function')) return 'none';
-        var r = Android.downloadApk(String(url || ''), String(name || ''));
+        var r = Android.downloadApk(String(url || ''), String(name || ''),
+                                    String(sha256 || ''));
         return (r === 'ok') ? 'ok' : 'fail';
       } catch (e) { return 'fail'; }
     },
@@ -9819,9 +9462,8 @@
       parseProfile: parseProfile, parseExams: parseExams, parseExamPage: parseExamPage,
       parseSemesterList: parseSemesterList,
       parseFreeRooms: parseFreeRooms, parseRoomOptions: parseRoomOptions,
-      // 公告三件套。和 notice.py 的 parse_list / parse_article / classify
-      // 是同一套规则，_lab/out/check_notice_js.py 会拿同一份 HTML 对拍两边结果。
-      nParseList: nParseList, nParseArticle: nParseArticle, nClassify: nClassify,
+      // 2026-12-01：公告三件套（nParseList / nParseArticle / nClassify）
+      // 随「校园公告」数据层一起删了 —— 江财的源从未接入。
       // 「该办的事」四个页面的状态判断。每个都要单独钉：
       // 判错的后果是「没开放说成开放」，用户白跑一趟就不信这软件了。
       parseElect: parseElect, parseFreeListen: parseFreeListen,
@@ -9904,4 +9546,61 @@
   };
 
   window.NativeApi = NativeApi;
+
+  /* ===== 插件权限警告版（2026-12-01，只记日志、不拦截）=====
+   *
+   * 评审定的三步走：1.0.9 警告 → 插件作者改 → 1.0.10 才真拦。
+   * 这里只负责「看见」：校外域名 / 明文 http 的请求写进诊断日志
+   * （关于页可复制），请求照常发出 —— 现有插件零影响。
+   *
+   * 🔴 说清楚边界：插件跟宿主同作用域，真想绕过这层包装绕得过去；
+   *    这一版的目的不是防住，而是 ① 坏插件留下痕迹、用户报障时能看出来；
+   *    ② 插件作者拿到日志就知道自己哪条请求 1.0.10 会被拦。
+   *
+   * 白名单（不警告）：校内 jxufe.edu.cn / jxufe.cn、住理 whxinna.com、
+   * 超星 chaoxing.com、市场源 github / gitee、自建站 hobson.cc / cnb.cool、
+   * 常见 AI 服务商。其余域名一概记一笔。
+   */
+  var PLG_NET_OK = /(^|\.)jxufe\.edu\.cn$|(^|\.)jxufe\.cn$|(^|\.)whxinna\.com$|(^|\.)chaoxing\.com$|(^|\.)github\.com$|(^|\.)githubusercontent\.com$|(^|\.)gitee\.com$|(^|\.)hobson\.cc$|(^|\.)cnb\.cool$|(^|\.)deepseek\.com$|(^|\.)openrouter\.ai$|(^|\.)aliyuncs\.com$|(^|\.)bigmodel\.cn$|(^|\.)moonshot\.cn$|(^|\.)openai\.com$|(^|\.)siliconflow\.cn$/;
+  function plgHostOf(u) {
+    try { return new URL(String(u), location.href).hostname.toLowerCase(); }
+    catch (e) { return ''; }
+  }
+  function plgNetCheck(kind, url) {
+    var h = plgHostOf(url);
+    if (!h) return;
+    var why = [];
+    if (!PLG_NET_OK.test(h)) why.push('校外域名 ' + h);
+    if (/^http:\/\//i.test(String(url)) && !/(^|\.)jxufe\.edu\.cn$|(^|\.)jxufe\.cn$/.test(h)) {
+      why.push('明文 http');
+    }
+    if (why.length && typeof appLog === 'function') {
+      try {
+        appLog('[权限警告] ' + kind + ' → ' + h + '（' + why.join('、') +
+          '）。现在只记录不拦截，下个大版本起将默认禁止。');
+      } catch (e) { /* 日志挂了别影响请求本身 */ }
+    }
+  }
+  ['req', 'req2'].forEach(function (name) {
+    var orig = window.Android[name];
+    if (typeof orig !== 'function' || orig.__plgWatch) return;
+    var wrapped = function () {
+      try { plgNetCheck('Android.' + name, arguments[2]); } catch (e) {}
+      return orig.apply(window.Android, arguments);
+    };
+    wrapped.__plgWatch = true;
+    window.Android[name] = wrapped;
+  });
+  if (typeof window.fetch === 'function' && !window.fetch.__plgWatch) {
+    var origFetch = window.fetch;
+    var wrappedFetch = function (input) {
+      try {
+        plgNetCheck('fetch',
+          typeof input === 'string' ? input : (input && input.url) || '');
+      } catch (e) {}
+      return origFetch.apply(this, arguments);
+    };
+    wrappedFetch.__plgWatch = true;
+    window.fetch = wrappedFetch;
+  }
 })();

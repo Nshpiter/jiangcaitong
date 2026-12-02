@@ -1,7 +1,16 @@
 {
   "network-security-config": {
     "base-config": {
-      "cleartextTrafficPermitted": true
-    }
+      "cleartextTrafficPermitted": false
+    },
+    "domain-config": [
+      {
+        "domains": [
+          "*.jxufe.edu.cn",
+          "*.jxufe.cn"
+        ],
+        "cleartextTrafficPermitted": true
+      }
+    ]
   }
 }

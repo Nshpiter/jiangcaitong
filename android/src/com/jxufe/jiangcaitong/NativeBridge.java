@@ -22,15 +22,18 @@ import android.provider.Settings;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.MessageDigest;
 import java.net.HttpCookie;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -395,6 +398,15 @@ public class NativeBridge {
         }, Math.max(0L, ms));
     }
 
+    /** 校内域名判定（2026-12-01 明文收口用）。jxufe.cn / jxufe.edu.cn 及其子域。 */
+    private static boolean isSchoolHost(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase();
+        // 2026-12-02：jxufe.cn（千恋万花跑步服务 ggtypt 走 http）随插件内置回归加回。
+        return h.equals("jxufe.edu.cn") || h.endsWith(".jxufe.edu.cn")
+                || h.equals("jxufe.cn") || h.endsWith(".jxufe.cn");
+    }
+
     private String doReq(String method, String path, String body, String referer,
                          String headersJson) throws Exception {        // 传绝对地址（http:// 或 https:// 开头）就按原样发，否则拼在教务系统的 BASE 后面。
         // 为什么需要：校园公告要访问学校的多个站点（公告入口已删，历史说明），
@@ -403,6 +415,18 @@ public class NativeBridge {
         boolean absolute = path != null
                 && (path.startsWith("http://") || path.startsWith("https://"));
         String fullUrl = absolute ? path : BASE + path;
+
+        // 2026-12-01 明文收口：绝对地址走 http 的只放行校内域名，其余直接报错。
+        // 这层和 manifest 的 network_security_config 是同一条政策 —— 配置层挡
+        // 平台自己的连接，这里挡桥接请求。千恋万花面板已随插件封存（_sealed/qlwh/），
+        // 不经过这里，不受影响。
+        if (absolute) {
+            URI uri = URI.create(fullUrl.trim());
+            if ("http".equalsIgnoreCase(uri.getScheme()) && !isSchoolHost(uri.getHost())) {
+                throw new IllegalArgumentException(
+                        "不允许请求明文地址（只放行校内域名）：" + uri.getHost());
+            }
+        }
 
         HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
         try {
@@ -1338,11 +1362,22 @@ public class NativeBridge {
      */
     @JavascriptInterface
     public String downloadApk(final String url, final String fileName) {
+        return downloadApk(url, fileName, null);
+    }
+
+    /** 带 sha256 的下载（2026-12-01）：清单给了校验值就传进来，下载完成后
+     *  先算包的 sha256、对得上才拉安装器；对不上删掉文件并提示重试。
+     *  老签名保留（不带校验值的调用照旧），行为不变。 */
+    @JavascriptInterface
+    public String downloadApk(final String url, final String fileName, final String sha256) {
         if (url == null || fileName == null) return "fail";
         final String u = url.trim();
         final String name = fileName.trim();
         if (!(u.startsWith("http://") || u.startsWith("https://"))) return "fail";
         if (!name.matches("jiangcaitong-[0-9]+(\\.[0-9]+){0,2}\\.apk")) return "fail";
+        // 校验值只认 64 位十六进制（清单没给就传空 —— 不校验，行为和旧版一样）。
+        String wantSha = sha256 == null ? "" : sha256.trim().toLowerCase();
+        if (!wantSha.isEmpty() && !wantSha.matches("[0-9a-f]{64}")) wantSha = "";
         Context ctx;
         try {
             ctx = web.getContext().getApplicationContext();
@@ -1369,7 +1404,8 @@ public class NativeBridge {
             req.setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, name);
             long id = dm.enqueue(req);
             ctx.getSharedPreferences(APK_PREFS, Context.MODE_PRIVATE).edit()
-                    .putLong("id", id).putString("name", name).apply();
+                    .putLong("id", id).putString("name", name)
+                    .putString("sha", wantSha).apply();
             listenApkDone(ctx);
             return "ok";
         } catch (Throwable t) {
@@ -1379,6 +1415,22 @@ public class NativeBridge {
 
     private static final String APK_PREFS = "jct_apk";
     private static BroadcastReceiver apkDoneReceiver = null;
+
+    /** 流式算一个文件的 sha256（安装包上百 MB 也不能整个读进内存）。 */
+    private static String fileSha256(File f) {
+        if (f == null || !f.isFile()) return "";
+        try (InputStream in = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
 
     /** 下载完成的通知只注册一次（Application context，跟着进程活）。 */
     private void listenApkDone(final Context ctx) {
@@ -1392,8 +1444,25 @@ public class NativeBridge {
                     // 不是我们这一单（用户自己在别处下的）：不接。
                     if (id <= 0 || id != p.getLong("id", -1L)) return;
                     String name = p.getString("name", "");
+                    String wantSha = p.getString("sha", "");
                     p.edit().remove("id").apply();
                     if (!apkDownloadedOk(c, id)) return;   // 失败/取消：通知栏已说明
+                    // 2026-12-01：清单给了 sha256 就先核对，对不上不装。
+                    // Android 的签名校验本能让坏包装不上，但那是「装到一半失败」；
+                    // 先算哈希能让用户当场看到「包坏了」，而不是莫名装失败。
+                    if (!wantSha.isEmpty()) {
+                        File f = ApkProvider.fileOf(c, name);
+                        String got = fileSha256(f);
+                        if (!got.equals(wantSha)) {
+                            if (f != null && f.isFile()) f.delete();   // 别留坏包占地方
+                            try {
+                                Toast.makeText(c,
+                                        "更新包校验失败（可能没下完整），已删除，请重新下载",
+                                        Toast.LENGTH_LONG).show();
+                            } catch (Throwable ignore) { /* 提示不了就静默，包已删 */ }
+                            return;
+                        }
+                    }
                     installApk(c, name);
                 } catch (Throwable t) {
                     // 静默：系统下载器那条通知还在，点了照样能装。
@@ -1444,6 +1513,48 @@ public class NativeBridge {
         }
     }
 
+    // ====================================================== 随包内置的第三方安装包
+    //
+    // 2026-11-30：插件「千恋万花」要把 assets 里那份 APK 解出来交给系统装。
+    // 三个入口都很窄：只认 Bundled.ITEMS 里登记的 id，不认路径 —— 网页这边
+    // 传 `qlwh` 可以，传 `../../xxx` 什么也拿不到。真正的读盘/放行在
+    // Bundled + ApkProvider 里（名字钉死成 bundled-<id>.apk）。
+
+    /** 内置包的状态（JSON）：包里带没带 / 解出来没 / 装没装 / 多大。 */
+    @JavascriptInterface
+    public String bundledInfo(final String id) {
+        try {
+            Context c = web.getContext();
+            return Bundled.info(c == null ? null : c.getApplicationContext(), id);
+        } catch (Throwable t) {
+            return "{}";
+        }
+    }
+
+    /** 解出内置包并拉起系统安装器。返回 "ok" / "fail: …"。 */
+    @JavascriptInterface
+    public String bundledInstall(final String id) {
+        try {
+            Context c = web.getContext();
+            return Bundled.install(c == null ? null : c.getApplicationContext(),
+                    Bundled.find(id));
+        } catch (Throwable t) {
+            return "fail:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /** 已经装好：直接拉起那个 App。返回 "ok" / "notinstalled" / "fail: …"。 */
+    @JavascriptInterface
+    public String bundledOpen(final String id) {
+        try {
+            Context c = web.getContext();
+            return Bundled.open(c == null ? null : c.getApplicationContext(),
+                    Bundled.find(id));
+        } catch (Throwable t) {
+            return "fail:" + t.getClass().getSimpleName();
+        }
+    }
+
     /**
      * 允许拉起的其它 App。**必须是白名单**。
      *
@@ -1471,7 +1582,12 @@ public class NativeBridge {
             "com.tencent.mm",
             // QQ（2026-11-25 关于页）：「加入群」那颗按钮只负责拉起 QQ，
             // 群号由界面复制到剪贴板、用户自己搜索加入 —— 不读 QQ 任何数据。
-            "com.tencent.mobileqq"
+            "com.tencent.mobileqq",
+            // 随包内置的小游戏（2026-11-30 插件「千恋万花」）。它装在系统里是
+            // 一个独立 App，我们只做两件事：判断装没装、点卡片时拉起来。
+            // ⚠️ 和 Bundled.ITEMS / AndroidManifest 的 <queries> 是同一份，
+            //    三处一起改 —— 只改这里的话 hasApp 说没装、点了没反应。
+            "com.cgsport.forge.mfa"
     };
 
     /**

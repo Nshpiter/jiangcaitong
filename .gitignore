@@ -70,3 +70,6 @@ harmony/entry/src/main/resources/rawfile/web/
 # 但任何情况下都不该进仓库 —— 一旦推到 GitHub，等于把自己的成绩单挂出去。
 # 🔴 本地文件还在，只是不跟踪；删了想再要得重新抓。
 jxufe_samples/
+
+# 千恋万花封存目录（2026-12-01 用户拍板：不进包，文件保留）
+_sealed/

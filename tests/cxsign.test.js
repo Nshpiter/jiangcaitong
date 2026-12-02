@@ -54,11 +54,12 @@ const A = w.__tcs;
   ok(!('sign' in A.PLG_VIEW_SLOT), '插件接管位里只剩学习通那一页（sign 已拆）');
   ok(A.PLG_VIEW_SLOT.cx === 'cxBody', '学习通那一页的接管位还在（没误伤别的）');
 
-  // ---- ② 随包预装清单是空的 ----
+  // ---- ② 随包预装清单（2026-12-02 正式版：只带千恋万花 Java 接口，不预装插件本体） ----
   const builtin = fs.readFileSync(path.join(ROOT, 'web/builtin_plugins.js'), 'utf8');
-  ok(/__BUILTIN_PLUGINS__\s*=\s*\{\s*\}\s*;/.test(builtin), '随包预装清单为空（一个插件都不进包）');
+  ok(!/game-qlwh/.test(builtin), '千恋万花插件本体不随包预装');
   ok(!/cx-sign/.test(builtin), '签到助手不在预装清单里');
-  ok(!/game-qlwh/.test(builtin), '千恋万花也不在预装清单里');
+  const embed = fs.readFileSync(path.join(ROOT, 'tools/embed_builtin.py'), 'utf8');
+  ok(/BUILTIN\s*=\s*\[\]/.test(embed), '预装清单配置为空');
 
   // ---- ③ 原生签到页是新形态 ----
   const now = Math.floor(Date.now() / 1000);

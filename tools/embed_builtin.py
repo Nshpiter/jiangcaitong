@@ -26,10 +26,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "web", "builtin_plugins.js")
 
 # 要预装的插件 id。以后想预装别的，往这里加一行。
-# 2026-11-30：两个都撤了 ——
-#   · game-qlwh（千恋万花）只是随包内置的第三方安装包，用户这一版不要它进包；
-#   · cx-sign（签到助手）已废弃并从 plugins/ 删掉，签到改成宿主自己在原生签到页做。
-# 现在默认「一个都不预装」（等价 --clear）。
+# 2026-12-02 正式版 1.0.9：全部撤空。
+#   千恋万花按用户拍板「只带 Java 接口、不上传插件本体」——
+#   Cg*.java / AndroidCg 桥 / Manifest 组件 / jxufe.cn 白名单都编译进 APK，
+#   但界面插件不随包预装、不进市场，装上正式包看不到那张卡片。
+#   将来要发插件本体时，才把 game-qlwh 加回这里 + 重新生成 builtin_plugins.js。
 BUILTIN = []
 
 HEAD = """/* 自动生成，别手改 —— 改插件后重跑 tools/embed_builtin.py

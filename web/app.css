@@ -6239,12 +6239,6 @@ body.life-sorting .lifew.swapping {
 .zl-caprow { display: flex; gap: 8px; align-items: center; }
 .zl-caprow .sheetinput { flex: 1 1 auto; min-width: 0; width: auto; }
 .zl-caprow .btn { flex: 0 0 auto; padding: 0 14px; font-size: 13px; }
-.zl-paste {
-  display: block; width: 100%; margin: 8px 0 0; padding: 6px 0;
-  border: 0; background: none; color: var(--sub);
-  font-family: inherit; font-size: 12px;
-}
-.zl-paste:active { opacity: .6; }
 .zl-hd2 {
   display: flex; align-items: baseline; justify-content: space-between;
   margin: 16px 0 2px; font-size: 12px; font-weight: 600; color: var(--sub);

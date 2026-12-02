@@ -139,8 +139,8 @@ const ZL = { scan: false, sheet: false, billsTry: 0, billsOpen: false, prog: '',
    自动改成 build_apk.py 里的 VERSION_NAME / VERSION_CODE —— 这里照旧要写，
    但**不用手改**，改了也会被覆盖。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '1.0.8';
-const APP_CODE = 15;
+const APP_VERSION = '1.0.9';
+const APP_CODE = 16;
 
 /* 2026-11-23：这里原来有 HELP_URL（功能说明书，指向 hobson.cc/help/）。
    「说明」按钮删了，地址也一起删 —— 那一页是原作者站点的航院通说明书。 */
@@ -2204,18 +2204,15 @@ function visibleDays() {
    「百科」那一格用户要求整栏删掉（正文本来就在腾讯文档里，入口留着也只是
    跳一次外链）。中间那格的历史：公告 → WIKI → 百科 → 功能 → 生活。 */
 const TABS = ['schedule', 'exams', 'campus', 'me'];
-const SUBPAGES = ['calendar', 'rooms', 'accounts', 'notice', 'stats', 'services',
-                  'feedback', 'perm', 'plugins', 'plgpage'];
+const SUBPAGES = ['calendar', 'rooms', 'accounts', 'stats',
+                  'perm', 'plugins', 'plgpage'];
 /* 子页是从哪个 tab 进去的 —— 返回时回那里，底部也要高亮那一个。
    原来只有校历/空教室两个、都挂在课表下，所以写死成 'schedule'；
    0.14.0 的「账号管理」是从「我的」进去的，再写死就会高亮错 tab。
-   0.50.0 的「校园服务」同理：它挂在「功能」下，是那一页的低频区块。 */
+   1.0.9：「services」「feedback」两条删了 —— 前者校园服务整页已删，
+   后者问题反馈整页 U94 就删了，表里却一直挂着没清。 */
 const SUB_PARENT = { calendar: 'schedule', rooms: 'schedule',
-                      accounts: 'me', notice: 'campus', stats: 'me',
-                      services: 'campus',
-                      // 2026-11-10：问题反馈挂在「我的」。放在这里而不是底部，
-                      // 理由和其他子页一样 —— 它不是天天用的。
-                      feedback: 'me',
+                      accounts: 'me', stats: 'me',
                       // 2026-11-15：权限自检挂在「我的」。它是一次「看看哪儿没配对」
                       // 的检查，一学期点不了两次，不该占底部一个位置。
                       perm: 'me',
@@ -2552,7 +2549,7 @@ function switchTab(name) {
   pgOnly(name);
   CUR_PAGE = name;
   // 用户自己点进来了 —— 这时才允许重新取数（清缓存后那条限制解除）。
-  if (name === 'campus' || name === 'services') CAMPUS.noAuto = false;
+  if (name === 'campus') CAMPUS.noAuto = false;
   // 接水轮询只在「功能」页看得见的时候跑。换到别的 tab 就停 ——
   // 不停的话它会在后台每 10 秒打一次服务器，最长打 10 分钟。
   if (name !== 'campus') wtLiveStopPoll();
@@ -2594,14 +2591,12 @@ function switchTab(name) {
     cwStateRefresh(false).then(renderAccounts);
   }
   // 功能：直饮水是这一页的主体，先画本机缓存再探一次网（见 renderWater）
-  if (name === 'campus') { renderCampus(); renderWater(); renderLifeWidgets(); }
-  // 校园服务（二级页）：门户 / 一卡通 / 办事入口。原来的 `#cpMoreBox` 就在这一页上。
-  if (name === 'services') renderServices();
+  // 1.0.9：renderCampus() 从这里摘掉 —— 它画的门户/一卡通卡片只存在于
+  // 已删的校园服务页上，每次切生活页都对不存在的 #cpOff 抛 TypeError。
+  // 门户状态现在只从「我的 → 账号管理」看（openPortalSheet）。
+  if (name === 'campus') { renderWater(); renderLifeWidgets(); }
   // 校历纯本地计算，没有网络，每次进来重画一遍就行（跨零点后周次会变）
   if (name === 'calendar') renderCalendar();
-  // 公告：本机有就先画，再按新鲜度决定要不要后台刷。
-  // （以前是「第一次进来才抓」，等于每次都从空白页开始等 6 个学校站点。）
-  if (name === 'notice') enterNotice();
   if (name === 'rooms') {
     renderRooms();
     // 第一次进这一页就直接查一遍：用户点「空教室」就是想看结果，
@@ -2694,71 +2689,9 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// ------------------------------------------------------------------ 公告
-
-/* 数据来自学校 6 个部门的**公开网页**（校级 / 教务处×2 / 团委 / 后勤 / 信息中心），
- * 不需要登录 —— 所以这一页是整个 App 里唯一「没绑教务账号也能用」的栏目。
- *
- * 🔴 列表和详情分成两个接口，这是有意的：
- *    /api/notice         一次抓 6 个列表页 → 标题 / 日期 / 来源 / 分类
- *    /api/notice/detail  才去抓某一篇的正文 → 从里面抠「时间 / 地点」
- *    合成一个接口的话，一进页面就得抓 60 篇正文，慢，而且把学校服务器打疼。
- *
- * 但只有标题的话，这页跟直接看学校官网没区别 —— 用户要的是
- * 「什么时候、在哪儿、有没有餐券」，那三样只在正文里。
- * 所以列表画完之后**异步**给最上面几条补详情，补到一条就更新一张卡：
- * 用户不用等，也不会盯着一屏「正在加载」。
- */
-
-const NT_TIERS = [
-  ['all', '全部'],
-  ['impact', '影响出行'],
-  ['action', '要办事'],
-  ['activity', '活动'],
-  ['other', '其他'],
-];
-
-const NT = {
-  tried: false,     // 抓过一次没有（不管成没成）
-  loading: false,
-  err: '',
-  at: 0,            // 服务端取数的 unix 秒
-  total: 0,         // 过滤前的总条数（用来算「76 条里显示最近 60 条」）
-  sources: 0,       // 这次成功取到几个源
-  failed: [],       // [{source, status, count}] —— 必须往界面上报，不能安静地少一块
-  all: [],          // 全部条目，服务端已按日期倒序
-  tier: 'all',      // 当前筛选
-  fromCache: false, // 这批是不是从本机读出来的（决定要不要顺手刷一次）
-  showN: 4,         // 首屏铺几条。真机 360×712 上每条 93px，
-                    // 五十九条全铺是 5487px —— 这一页天生是「翻」的，
-                    // 但第一屏得先装得下（用户 2026-11-01：每个界面一屏）。
-};
-
-/* url → {ok, when, where, summary} 或 {ok:false, error}。
-   undefined = 还没取过；有对象 = 取过了（成功失败都算，失败的不再重试）。 */
-const NT_DETAIL = {};
-/* 正在取的（防止同一条被两个 worker 同时抓）。 */
-const NT_BUSY = {};
-/* 详情弹层当前是哪一篇。数据晚到时要靠它判断「要不要重画」。 */
-let ntSheetUrl = '';
-
 /** 属性值转义。`esc()` 不转引号，直接塞进 data-url="" 会把属性截断。 */
 function escAttr(s) {
   return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-/** 今年的省掉年份（「10-20」），往年的带上（「2025-12」）。
- *  学校通知绝大多数是近两个月的，每条都写「2026-」纯属占地方。 */
-function ntDate(s) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
-  if (!m) return String(s || '');
-  return m[1] === String(new Date().getFullYear()) ? m[2] + '-' + m[3] : m[1] + '-' + m[2];
-}
-
-function ntStamp(sec) {
-  const d = new Date(sec * 1000);
-  return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
-         pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
 /** 「3 小时前」这种说法。
@@ -2771,539 +2704,16 @@ function agoText(sec) {
   if (d < 3600) return Math.floor(d / 60) + ' 分钟前';
   if (d < 86400) return Math.floor(d / 3600) + ' 小时前';
   if (d < 86400 * 30) return Math.floor(d / 86400) + ' 天前';
-  return ntStamp(sec);
+  const t = new Date(sec * 1000);
+  return pad2(t.getMonth() + 1) + '-' + pad2(t.getDate()) + ' ' +
+         pad2(t.getHours()) + ':' + pad2(t.getMinutes());
 }
 
-function ntTierClass(tier) {
-  return tier === 'impact' ? 't-impact'
-       : tier === 'action' ? 't-action'
-       : tier === 'activity' ? 't-activity' : 't-other';
-}
-
-function ntFiltered() {
-  return NT.tier === 'all' ? NT.all : NT.all.filter((x) => x.tier === NT.tier);
-}
-
-/** 一张卡。**详情没到就只画标题** —— 不写「时间：无」，
- *  「没读到」和「没有」是两件事，写成一样等于把错误说成事实。 */
-function ntCardHtml(it) {
-  const d = NT_DETAIL[it.url];
-  const tag = (it.tags && it.tags[0])
-    ? '<span class="nt-tag ' + ntTierClass(it.tier) + '">' + esc(it.tags[0]) + '</span>'
-    : '';
-  let extra = '';
-  if (d && d.ok && (d.when || d.where)) {
-    extra = '<div class="nt-extra">' +
-      (d.when ? '<div class="nt-kv"><span class="k">时间</span><span class="v">' +
-                esc(d.when) + '</span></div>' : '') +
-      (d.where ? '<div class="nt-kv"><span class="k">地点</span><span class="v">' +
-                 esc(d.where) + '</span></div>' : '') +
-      '</div>';
-  }
-  return '<div class="ntitem" data-url="' + escAttr(it.url) + '">' +
-    '<div class="nt-title">' + esc(it.title) + '</div>' +
-    '<div class="nt-meta">' + tag +
-      '<span class="nt-dept">' + esc(it.dept || it.source || '') + '</span>' +
-      '<span class="nt-date">' + esc(ntDate(it.date)) + '</span>' +
-    '</div>' + extra +
-  '</div>';
-}
-
-function ntPaintState() {
-  const has = NT.all.length > 0;
-  const f = NT.failed || [];
-  $('ntLoading').hidden = !NT.loading;
-  $('ntChips').hidden = !has;
-  $('ntSum').hidden = !has;
-  $('ntList').hidden = !has;
-
-  // 「一条都没有」和「取失败」要分开说：前者可能真的没通知，
-  // 后者是我们没拿到。混成一句「暂无数据」等于把故障说成事实。
-  const dead = !NT.loading && NT.tried && !has;
-  $('ntEmpty').hidden = !dead;
-  if (dead) {
-    $('ntEmptyTitle').textContent = NT.err ? '没取到公告' : '这次一条都没取到';
-    $('ntEmptyText').textContent = NT.err ||
-      '可能是学校网站临时故障，请稍后再试。';
-  }
-
-  // 有内容但有源失败 / 刷新失败：黄色提示条。两种情形说两句不同的话。
-  let warn = '';
-  if (has && NT.err) warn = '刷新没成功（' + NT.err + '），下面是上一次取到的内容。';
-  else if (has && f.length) {
-    warn = '有 ' + f.length + ' 个来源没取到（' +
-      f.map((x) => x.source).join('、') + '），下面的内容可能不全。';
-  }
-  $('ntWarn').hidden = !warn;
-  if (warn) $('ntWarn').textContent = warn;
-}
-
-function renderNotice() {
-  const all = NT.all;
-  const cnt = { all: all.length };
-  NT_TIERS.forEach((t) => { if (t[0] !== 'all') cnt[t[0]] = all.filter((x) => x.tier === t[0]).length; });
-
-  // 分类 chip 上带条数：一眼能看出「影响出行」只有两三条、
-  // 「要办事」二十几条 —— 这就是回答「公告太杂」最直接的办法，
-  // 不用写一段说明文字去解释。
-  $('ntChips').innerHTML = NT_TIERS.map((t) =>
-    '<button class="chip' + (NT.tier === t[0] ? ' on' : '') + '" data-tier="' + t[0] + '">' +
-    esc(t[1]) + (cnt[t[0]] ? '<i class="ntc">' + cnt[t[0]] + '</i>' : '') + '</button>'
-  ).join('');
-
-  $('ntSum').textContent = NT.sources + ' 个来源 · ' + NT.total + ' 条' +
-    (all.length < NT.total ? '（显示最近 ' + all.length + ' 条）' : '') +
-    (NT.at ? ' · ' + ntStamp(NT.at) + ' 更新' : '');
-
-  const list = ntFiltered();
-  const shown = list.slice(0, NT.showN);
-  $('ntList').innerHTML = shown.map((it) => ntCardHtml(it)).join('') +
-    (list.length > shown.length
-      ? '<button class="cx-more" id="ntMore">还有 ' + (list.length - shown.length) + ' 条</button>'
-      : '');
-  // 0.40.0：列表底部那块「内容摘自学校各部门网站，以原文为准。」撤了。
-  // 话没少说 —— 详情弹层里本来就有一句「时间地点可能有出入，以原文为准」，
-  // 而这里要说的「哪些来源」上面那行 `6 个来源` 已经写了。
-  // 一块 39px 的页脚重复一句已有的话，压的正是这一页最紧的那 40 像素。
-  ntPaintState();
-  // 公告 tab 的红点（0.24.1）：用户说「公告也是[低频的]」——
-  // 低频的东西不该靠一个常驻 tab 提醒人去点，而是**有新东西才亮**。
-  // 只有正看着公告页的时候才算「看过了」；后台刷到新公告照样亮着。
-  ntMarkSeen();
-  // 只在**公告页正显示着**的时候才去补正文。
-  // 以前是无条件补：开机后台刷新一次就会顺手敲 8 个详情页 ——
-  // 用户可能正在看课表，这 8 个请求纯属白打。
-  if (CUR_PAGE === 'notice') ntPrefetchFor(list);
-}
-
-/* ---------------- 公告的本地缓存 ----------------
- *
- * 为什么要缓存：公告是 6 个学校部门站点串起来抓的，冷启动要两三秒。
- * 用户的原话是「点打开软件自动更新公告」—— 所以顺序必须是
- * **先拿本机这份画出来（立刻有内容），再去后台刷**，
- * 而不是让他对着空白页等 6 个站点。
- *
- * 只存列表，不存正文：正文（NT_DETAIL）是几十 KB 的解析结果，
- * 而且列表里最上面几条一进来就会重新补，存了也是白存。
- */
-const NT_CACHE_MAX = 80;
-
-function ntCacheSave() {
-  try {
-    store.set(KEY.notice, {
-      at: NT.at, total: NT.total, sources: NT.sources,
-      // 裁一下：公告一直累积，不裁的话 localStorage 会被慢慢撑爆
-      all: NT.all.slice(0, NT_CACHE_MAX),
-    });
-  } catch (e) { /* 存不下就算了，不能因为缓存失败把界面搞坏 */ }
-}
-
-/* ---- 公告「有新东西」的红点（0.24.1 → 0.44.0 撤掉）--------------------
-   🔴 0.44.0 去掉。用户 2026-11-03：「功能页面底部为什么会有红点？你给红点去掉」。
-      红点本来是为了「有新公告」，但它挂在**底部标签栏**上：那是一个导航
-      元素，上面出现一个没有任何文字说明的点，用户第一反应是「这里有 bug」，
-      而不是「公告有新的」。而且公告那一页自己就会写「新增 N 条」，
-      不缺点这个提示。
-   ⚠️ 「看过了」的记录仍然留着（NT_SEEN_KEY / ntMarkSeen）：公告页里
-      「新」这个标记还要用它。只是不再往标签栏上画点。
-   🔴 只读本机缓存来判断，**不动 NT** —— 在这里调 ntCacheLoad() 会把
-      NT.tried 置 true，于是 enterNotice 里「先画本机那份」那一支被跳过，
-      用户点进公告页会对着空白等 6 个站点（正是以前修过的那个毛病）。
-   「看过了」记的是**最新那条的身份**（url），不是时间：学校各站点的日期
-   格式不统一，拿时间比大小迟早比错，比身份则只要「是不是同一条」就够。 */
-const NT_SEEN_KEY = 'nt.seen';
-
-function ntNewestId(all) {
-  const it = Array.isArray(all) && all[0];
-  if (!it) return '';
-  return String(it.url || it.title || '');
-}
-
-/** 「这一屏的公告我看过了」。只在这一页正显示时才算。
- *  🔴 必须同时被 renderNotice **和** enterNotice 调到：
- *     NT.tried 一旦为 true，再进这一页 renderNotice 就不会跑了
- *     （`if (!NT.tried && ntCacheLoad())`），只在 renderNotice 里记的话
- *     「第二次进来」永远不记，红点就再也不灭。 */
-function ntMarkSeen() {
-  if (CUR_PAGE !== 'notice' || !NT.all.length) return;
-  // 0.44.0：只记「看到哪一条」—— 标签栏上的红点已经撤了（见上面那段），
-  // 这里仍然要记，因为公告页里每条前面的「新」标记靠它算。
-  store.set(NT_SEEN_KEY, ntNewestId(NT.all));
-}
-
-/** 从本机读回来。有内容返回 true。
- *  🔴 读回来要标记 fromCache —— 界面得说清楚这是「上次看到的」，
- *     不能把旧数据伪装成刚刷新的。 */
-function ntCacheLoad() {
-  const c = store.get(KEY.notice, null);
-  if (!c || !Array.isArray(c.all) || !c.all.length) return false;
-  NT.all = c.all;
-  NT.total = c.total == null ? c.all.length : c.total;
-  NT.sources = c.sources == null ? 0 : c.sources;
-  NT.at = c.at || 0;
-  NT.tried = true;
-  NT.fromCache = true;
-  return true;
-}
-
-/** 进公告页 / 开机预热共用的一条路。
- *
- *  顺序很重要：**先画本机那份**（立刻有内容），再决定要不要刷。
- *  反过来就是用户对着空白页等 6 个站点 —— 那正是要改掉的体验。
- *
- *  `stale` 用 10 分钟：服务端自己还有 30 分钟 TTL，所以这里大多数时候
- *  连学校站点都不会碰，只是把本机缓存对齐一下时间戳。 */
-/* ---------------- 钉钉通知（0.52.1 v12） ----------------
- *
- *  数据全在原生那边：用户在系统设置里给了「通知使用权」，DingListener 把钉钉
- *  推出来的那条抄一份存在本机（见 Ding.java）。这边只负责画。
- *
- *  🔴 不缓存、不写 localStorage：原生是本机几十条，每次进页面现读一次就够。
- *     再存一份到网页存储，等于把「谁给你发过消息」多留一份在别处。
- *  🔴 网页版拿不到能力（`NativeApi.ding.state()` 是 null）时整块 hidden ——
- *     不是显示一句「仅 App 可用」，是连占位都不要有。
- *  🔴 一屏只画前 {@link DING_SHOW} 条：再往下就是上周的事，去钉钉翻更合适。
- */
-const DING_SHOW = 12;
-
-function dingApi() {
-  const n = window.NativeApi;
-  return (n && n.ding) ? n.ding : null;
-}
-
-/** 「09:12 / 昨天 / 3 天前 / 11/2」。一列只有 34px，放不下「昨天 09:12」。 */
-function dingWhen(ms) {
-  const t = Number(ms) || 0;
-  if (!t) return '';
-  const d = new Date(t);
-  const d0 = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const diff = Math.round((today0().getTime() - d0.getTime()) / 86400000);
-  const hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
-  if (diff <= 0) return hm;
-  if (diff === 1) return '昨天';
-  if (diff < 7) return diff + '天前';
-  return (d.getMonth() + 1) + '/' + d.getDate();
-}
-
-function dingPaint() {
-  const box = $('dingBox');
-  if (!box) return;
-  const api = dingApi();
-  const st = api ? api.state() : null;
-  box.hidden = !st;
-  if (!st) return;
-
-  const sub = $('dingSub');
-  const act = $('dingAct');
-  const list = $('dingList');
-  const granted = !!st.granted;
-
-  if (!granted) {
-    // 权限列表里那一项叫「酱菜通」，不叫钉钉 —— 这里把名字给出来，
-    // 用户才知道该勾哪一个。两家一起说：勾一次两个都收。
-    sub.textContent = '开启后，钉钉、完美校园的消息在这里也能看到';
-    act.textContent = '去开启';
-    act.dataset.act = 'grant';
-    list.hidden = true;
-    list.textContent = '';
-    return;
-  }
-
-  const items = api.list();
-  if (!items.length) {
-    sub.textContent = '已开启，最近没有新消息';
-    act.textContent = '去钉钉';
-    act.dataset.act = 'open';
-    act.dataset.pkg = 'ding';
-    list.hidden = true;
-    list.textContent = '';
-    return;
-  }
-
-  // 条数写在副标题里：用户要能判断「是不是漏了」。
-  // 完美校园那条单独点一下 —— 校园卡的消费通知和「谁找我」不是一回事，
-  // 混在一个数字里，用户会以为钉钉里有一堆未读。
-  const nw = items.filter((i) => String(i.s || '') === 'wanxiao').length;
-  sub.textContent = '最近 ' + items.length + ' 条'
-    + (nw ? '（其中校园卡 ' + nw + ' 条）' : '')
-    + ' · 只存在本机，不上传';
-  // 有列表时这个按钮还是「清空」（用户最常想干的是清掉）。
-  // 「打开对应 App」挪到**点某一条**上 —— 点哪条就开哪个，比一个
-  // 固定写死「去钉钉」的按钮准。空列表时按钮才变「去…」。
-  act.textContent = '清空';
-  act.dataset.act = 'clear';
-  list.hidden = false;
-  list.innerHTML = items.slice(0, DING_SHOW).map((it) => {
-    const nm = esc(String(it.t || '通知'));
-    const tx = esc(String(it.x || ''));
-    const wx = String(it.s || '') === 'wanxiao';
-    return '<div class="dingitem' + (wx ? ' wx' : '') + '" data-app="'
-      + (wx ? 'wanxiao' : 'ding') + '">' +
-      '<span class="dt">' + dingWhen(it.w) + '</span>' +
-      '<span class="dx"><span class="dn">' + nm + '</span>' +
-      (tx ? '<span class="dc"> ' + tx + '</span>' : '') +
-      '</span></div>';
-  }).join('');
-}
-
-/** 钉钉的几个包名（和 Ding.PKGS、`<queries>` 是同一份）。
- *
- *  专有版排在最前：学校手机上装的是「江西财经大学」那个（`rimet.zzhy`），
- *  官方通用版通常不在。hasApp / openApp 只认**精确包名**，所以只能一个个试。 */
-const DING_PKGS = [
-  'com.alibaba.android.rimet.zzhy',   // 江财专有版（学校发的）
-  'com.alibaba.android.rimet',        // 官方通用版
-  'com.alibaba.work.android',         // 阿里郎/专属版
-];
-
-/** 拉起钉钉，真的起来了才回 true。
- *
- *  🔴 不能只写一个包名：认死 `rimet` 时，学校那台机器上「装了却说没装、
- *     点了没反应」—— 2026-11-13 用户拿真机 APK 来问，根因就是这。
- *  🔴 老 APK 没有 hasApp（回 'none'）时挨个试：openApp 认白名单，
- *     没装的回 notinstalled，不会把别的 App 拉起来。 */
-function dingOpen() {
-  const n = window.NativeApi;
-  if (!n || typeof n.openApp !== 'function') return false;
-  let list = DING_PKGS;
-  try {
-    const got = DING_PKGS.filter((p) => n.hasApp(p) === '1');
-    if (got.length) list = got;
-  } catch (e) { /* 老壳：退回挨个试 */ }
-  for (const p of list) {
-    try {
-      if (n.openApp(p) === 'ok') return true;
-    } catch (e) { /* 试下一个 */ }
-  }
-  return false;
-}
-
-/** 完美校园的包名（和 Ding.PKGS、NativeBridge.ALLOWED_APPS、`<queries>` 同一份）。 */
-const WX_PKG = 'com.newcapec.mobile.ncp';
-
-/** 拉起完美校园，真的起来了才回 true。 */
-function wxOpen() {
-  const n = window.NativeApi;
-  if (!n || typeof n.openApp !== 'function') return false;
-  try {
-    return n.openApp(WX_PKG) === 'ok';
-  } catch (e) {
-    return false;
-  }
-}
-
-function enterNotice() {
-  dingPaint();       // 进来先画一次：从系统设置回来时就是靠这个刷新的
-  if (!NT.tried && ntCacheLoad()) renderNotice();
-  ntMarkSeen();      // 已经加载过的情况：renderNotice 不会再跑，这里补一刀
-  if (NT.loading) return;
-  const age = NT.at ? (Date.now() / 1000 - NT.at) : 1e9;
-  if (!NT.tried || age > 10 * 60) loadNotice(false);
-}
-
-async function loadNotice(force) {
-  if (NT.loading) return;
-  NT.loading = true;
-  const gen = CACHE_GEN;          // 同上：清过缓存就把这份结果扔掉
-  NT.err = '';
-  ntPaintState();
-  try {
-    const r = await api('/api/notice?limit=60' + (force ? '&force=1' : ''));
-    if (gen !== CACHE_GEN) return;  // 清过缓存了：不写 NT、不落盘、不重画
-    if (!r || !r.ok) throw new Error((r && r.error) || '没取到数据');
-    NT.all = r.items || [];
-    NT.total = r.total == null ? NT.all.length : r.total;
-    NT.sources = r.sources == null ? 0 : r.sources;
-    NT.failed = r.failed || [];
-    NT.at = r.at || 0;
-    NT.tried = true;
-    NT.fromCache = false;
-    ntCacheSave();          // 刷成功才落盘：失败时保留上一次那份，别用空列表盖掉
-    renderNotice();
-  } catch (e) {
-    // 🔴 刷新失败不能把已经拿到的列表清空 —— 那是把「这次没刷上」
-    //    变成「什么都没有」，比不刷新更糟。
-    NT.err = (e && e.message) || String(e);
-    NT.tried = true;
-  } finally {
-    NT.loading = false;
-    ntPaintState();
-  }
-}
-
-/** 取一条的正文（时间 / 地点 / 摘要）。失败也记下来，不再重试。 */
-async function ntLoadDetail(it) {
-  if (!it || NT_BUSY[it.url] || NT_DETAIL[it.url]) return;
-  NT_BUSY[it.url] = true;
-  let d;
-  try {
-    d = await api('/api/notice/detail?u=' + encodeURIComponent(it.url));
-    if (!d || !d.ok) d = { ok: false, error: (d && d.error) || '没读到正文' };
-  } catch (e) {
-    d = { ok: false, error: (e && e.message) || String(e) };
-  }
-  delete NT_BUSY[it.url];
-  NT_DETAIL[it.url] = d;
-  ntPatchCard(it.url);
-  // 弹层可能已经关了（或者换成了别的弹层）—— 只在它还开着、
-  // 且显示的就是这一篇时才重画。不判断的话会把别的弹层内容冲掉。
-  if (ntSheetUrl === it.url && !$('sheetMask').hidden) ntPaintSheet(it, d);
-}
-
-/** 给列表最上面几条补详情。两个并发：
- *  一个太慢（八条要等八轮），六个就是同时敲学校服务器。 */
-function ntPrefetchFor(list) {
-  const queue = list.slice(0, 8).filter((x) => !NT_DETAIL[x.url] && !NT_BUSY[x.url]);
-  if (!queue.length) return;
-  let i = 0;
-  const worker = async () => {
-    while (i < queue.length) {
-      const it = queue[i++];
-      if (NT_DETAIL[it.url] || NT_BUSY[it.url]) continue;
-      await ntLoadDetail(it);
-    }
-  };
-  worker(); worker();
-}
-
-/** 只换这一张卡。整列重画的话，用户正在滑的时候滚动位置和点击态都会丢。 */
-function ntPatchCard(url) {
-  const nodes = $('ntList').children;
-  for (let k = 0; k < nodes.length; k++) {
-    if (nodes[k].dataset.url !== url) continue;
-    const it = NT.all.find((x) => x.url === url);
-    if (!it) return;
-    const box = document.createElement('div');
-    box.innerHTML = ntCardHtml(it);
-    if (box.firstChild) nodes[k].parentNode.replaceChild(box.firstChild, nodes[k]);
-    return;
-  }
-}
-
-function ntPaintSheet(it, d) {
-  const meta = [it.dept || it.source || '', it.date || ''].filter(Boolean).join(' · ');
-  let kv = '';
-  if (d && d.ok) {
-    if (d.when) kv += '<div class="sh-row"><span class="k">时间</span><span class="v">' +
-                      esc(d.when) + '</span></div>';
-    if (d.where) kv += '<div class="sh-row"><span class="k">地点</span><span class="v">' +
-                       esc(d.where) + '</span></div>';
-    if (d.publish && d.publish !== it.date) {
-      kv += '<div class="sh-row"><span class="k">发布</span><span class="v">' +
-            esc(d.publish) + '</span></div>';
-    }
-  }
-  let mid;
-  if (!d) {
-    mid = '<div class="ntd-loading">正在读原文…</div>';
-  } else if (!d.ok) {
-    mid = '<div class="ntd-loading">没读到正文（' + esc(d.error || '原因不明') +
-          '）。下面可以直接打开原文。</div>';
-  } else if (d.summary) {
-    mid = '<div class="ntd-body">' + esc(d.summary) + '</div>';
-  } else {
-    mid = '';
-  }
-
-  $('sheetBody').innerHTML =
-    '<div class="sh-title">' + esc(it.title) + '</div>' +
-    '<div class="sh-sub">' + esc(meta) + '</div>' +
-    (kv ? '<div class="sh-rows">' + kv + '</div>' : '') +
-    mid +
-    '<div class="ntd-note">时间地点可能有出入，以原文为准。</div>' +
-    '<div class="sheetbtns">' +
-      '<button class="btn" id="ntClose">关闭</button>' +
-      '<button class="btn primary" id="ntOpen">看原文</button>' +
-    '</div>';
-  $('ntClose').addEventListener('click', () => {
-    ntSheetUrl = '';
-    $('sheetMask').hidden = true;
-  });
-  $('ntOpen').addEventListener('click', () => {
-    // 0.17.3 起在 App 内打开：公告正文在门户域名下，带着 CASTGC 进去就不用重登。
-    // 以前交给系统浏览器 —— 那是第三个 cookie 罐子，每次都要在浏览器里再登一次，
-    // 登完回来还得再切回 App。
-    // warn=false：公告源是 www / jwc / tuanwei 这些**公开**新闻站，
-    // 没连门户也照样能看，别弹「登录已过期」。
-    if (!openApp(it.url, '公告原文', false)) toast('打不开，可以复制链接手动打开');
-  });
-}
-
-function openNotice(it) {
-  ntSheetUrl = it.url;
-  ntPaintSheet(it, NT_DETAIL[it.url]);
-  $('sheetMask').hidden = false;
-  // 预取只覆盖最上面八条，点第 20 条时现取一次。
-  if (!NT_DETAIL[it.url]) ntLoadDetail(it);
-}
-
-$('ntRefresh').addEventListener('click', () => { if (!NT.loading) loadNotice(true); });
-// 公告是「功能」页的子页，返回回那里（见 SUB_PARENT）
-$('ntBack').addEventListener('click', () => switchTab('campus'));
-$('ntRetry').addEventListener('click', () => loadNotice(true));
-
-/* 钉钉那一块上唯一一个按钮，四个状态共用一个位置（去开启 / 去钉钉 / 清空）。
-   用 `data-act` 分流，不绑三个监听 —— 三个监听都得自己判断"现在该不该响应"，
-   改一处漏两处。 */
-$('dingAct').addEventListener('click', () => {
-  const api = dingApi();
-  if (!api) return;
-  const act = $('dingAct').dataset.act;
-  if (act === 'grant') {
-    // 系统设置页只在"通知使用权"那一层，用户勾完按返回就回到这里。
-    // 拿不到（个别定制 ROM）就告诉他去哪找，别让人以为按钮坏了。
-    if (!api.grant()) toast('去 系统设置 → 通知 → 通知使用权 里打开');
-    return;
-  }
-  if (act === 'clear') {
-    api.clear();
-    dingPaint();
-    toast('已清空');
-    return;
-  }
-  if (act === 'open') {
-    if (!dingOpen()) toast('没找到钉钉');
-  }
-});
-
-/* 点某一条通知 → 打开**它来自的那个 App**（v15 起收两家）。
-   绑在容器上而不是每条上：列表每次重画都换 innerHTML，绑在条目上必然漏。 */
-$('dingList').addEventListener('click', (e) => {
-  const it = e.target && e.target.closest ? e.target.closest('.dingitem') : null;
-  if (!it) return;
-  if (it.dataset.app === 'wanxiao') {
-    if (!wxOpen()) toast('没找到完美校园');
-    return;
-  }
-  if (!dingOpen()) toast('没找到钉钉');
-});
-
-/* 从系统设置勾完回来，页面不会重新 enter 一次（我们是同一个 WebView），
-   所以要在这里补一刀。只在这一页才画，别的地方白算一次。 */
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && CUR_PAGE === 'notice') dingPaint();
-});
-
-$('ntChips').addEventListener('click', (e) => {
-  const b = e.target.closest ? e.target.closest('.chip') : null;
-  if (!b || !b.dataset.tier || NT.tier === b.dataset.tier) return;
-  NT.tier = b.dataset.tier;
-  NT.showN = 4;      // 换了分类，首屏重新从 4 条开始
-  renderNotice();
-});
-$('ntList').addEventListener('click', (e) => {
-  // 「还有 N 条」—— 挂在 #ntList 上而不是按钮上：列表每次重画都会换掉
-  // innerHTML，绑在按钮上要每次重绑（漏一次就点不动）。
-  if (e.target.closest && e.target.closest('#ntMore')) {
-    NT.showN = 9999;
-    renderNotice();
-    return;
-  }
-  const card = e.target.closest ? e.target.closest('.ntitem') : null;
-  if (!card) return;
-  const it = NT.all.find((x) => x.url === card.dataset.url);
-  if (it) openNotice(it);
-});
+/* 2026-12-01：原「校园公告」页整块删除 —— 6 个公告源是上游学校的站、
+   江财的源从未接入（native.js 里的处理器也一直是占位），页面 2026-11-23
+   起就没有入口。困在同一页里的钉钉/完美校园消息列表一起删了。
+   上面这两个小工具（escAttr / agoText）原本定义在公告块里，其他地方
+   还在用，搬出来单独放。 */
 
 // ------------------------------------------------------------------ 课表
 
@@ -8712,46 +8122,9 @@ function openTimeEdit() {
 }
 
 /* 余额提醒：阈值 + 开关。
- *
- * 2026-10-22 用户要求从「我的 → 设置」搬进「校园」页的一卡通余额卡里。
- * 原来那句「校园页是看数据的，放开关会让人以为提示能点」的判断，用户推翻了 ——
- * 想调阈值的时候人正看着余额，却要跑去另一个页面找，那才是别扭。
- * 所以现在它就在余额卡里，和它管的那个数字同屏。
- */
-$('yktAlert').addEventListener('click', () => {
-  const on = !!CFG.alertOn;
-  const cur = Number(CFG.alertLow) > 0 ? Number(CFG.alertLow) : 20;
-  $('sheetBody').innerHTML =
-    '<div class="sh-title">余额提醒</div>' +
-    '<div class="sh-sub">余额低于此值时提醒。</div>' +
-    '<label class="field"><span>阈值（元）</span>' +
-    '<input id="alVal" type="number" inputmode="decimal" min="1" max="999" step="1" ' +
-    'value="' + cur + '"></label>' +
-    '<div class="sheetbtns">' +
-    '<button class="btn" id="alToggle">' + (on ? '关闭提醒' : '恢复提醒') + '</button>' +
-    '<button class="btn primary" id="alSave">保存</button></div>' +
-    '<p class="tip" id="alTip"></p>';
-  $('sheetMask').hidden = false;
-  const tip = (s) => { $('alTip').textContent = s || ''; };
-  $('alToggle').addEventListener('click', () => {
-    CFG.alertOn = !on;
-    store.set(KEY.settings, CFG);
-    $('sheetMask').hidden = true;
-    renderCampus(); renderMe();
-    toast(CFG.alertOn ? '已开启余额提醒' : '已关闭余额提醒');
-  });
-  $('alSave').addEventListener('click', () => {
-    const v = Number($('alVal').value);
-    // 🔴 不兜底：填了个看不懂的值就说看不懂，别悄悄当成 20
-    if (!isFinite(v) || v <= 0 || v > 999) { tip('填 1 到 999 之间的数'); return; }
-    CFG.alertLow = v;
-    CFG.alertOn = true;
-    store.set(KEY.settings, CFG);
-    $('sheetMask').hidden = true;
-    renderCampus(); renderMe();
-    toast('余额低于 ' + v + ' 元时提醒');
-  });
-});
+ * 1.0.9 删：它的一卡通余额卡只在「校园服务」二级页里（那一页整页已删），
+ * 这段顶层绑定会对 null 调 addEventListener，跟着页面一起清。
+ * 账号管理页仍能看到门户/缴费状态（CAMPUS / cwStateRefresh 保留）。 */
 
 /* ---------------------------------------------------------------- 账号管理
  *
@@ -14195,9 +13568,6 @@ function clearLocalCaches() {
 
   renderSchedule(); renderGrades(); renderExams(); renderMe();
   renderCampus();
-  // 公告：tried=false 时 ntPaintState 会整块收起来（不当成「没有记录」），
-  // 下次点进公告 tab 会自己重新取。
-  renderNotice();
 }
 
 /* 解绑教务。抽成具名函数是为了让「账号管理」页也能调它 ——
@@ -14391,6 +13761,12 @@ $('goQuick').addEventListener('click', () => { switchTab('me'); doSync(true); })
  *   · 匿名问题上报开关 —— 用户明确说「不要」，连同上报一起停掉（见下面 reportProblem）。
  * 只剩一颗按钮，就不再套一层弹层了，直接点直接确认。 */
 $('rowMisc').addEventListener('click', clearCacheAsk);
+// 复制诊断信息（2026-12-01）：和「关于」弹层里那颗共用 diagText()。
+// 版本 + 机型 + 最近日志 + [权限警告] 都在这一份里，抓给插件作者一条就够。
+$('rowDiag').addEventListener('click', () => {
+  if (wtCopy(diagText())) toast('诊断信息已复制，粘给对方即可');
+  else toast('复制失败，请重试');
+});
 
 /* ================= 关于（我的 → 关于，2026-11-25）=================
  * 用户：「把这个问题反馈换成关于，关于里面和这个页面差不多，新增 APP 版本，
@@ -14408,6 +13784,31 @@ const ABOUT_QQ = '1135309695';
  * 文案是正常软件话术，一句一件事，不写接口 / 版本号机制这类内部说法。
  */
 const BUILTIN_CHANGELOG = [
+  { v: '1.0.9', date: '2026-12-02', groups: [
+      { t: '住理生活', items: [
+          '添加热水表不用再找二维码，直接输表身上的设备号就能绑',
+          '登录住理后会自动核对绑过的设备，编号输错了会直接告诉你，防止开水时才发现绑的是空号',
+          '扫码和手动输入放成了并排两颗按钮，相机打不开也能马上换手动'
+      ]},
+      { t: '安全', items: [
+          '更新包下载完先核对一遍，下坏了会直接说，不会装到一半才知道问题',
+          '万一核对不了，会提醒「这次没有核对」，不偷偷装',
+          '只有校内域名还留着 http，其他连接都走加密',
+          '插件往外校地址发请求会被记进诊断日志'
+      ]},
+      { t: '智慧江财', items: [
+          '卡片小字显示具体时间，比如「昨天 22:16 查过」，数据新旧一看便知'
+      ]},
+      { t: '我的', items: [
+          '新增「复制诊断信息」，反馈问题抓日志不用再翻关于页'
+      ]},
+      { t: '千恋万花', items: [
+          '把千恋万花要用到的底层能力装进了这一版；插件本身这次先不随包提供'
+      ]},
+      { t: '清理', items: [
+          '卸载插件时把定时刷新一起停了，不再后台空耗电'
+      ]}
+  ]},
   { v: '1.0.8', date: '2026-12-01', groups: [
       { t: '签到', items: [
           '这一页只能扫码签到；手势、签到码、位置、拍照都在学习通里签',
@@ -14810,7 +14211,7 @@ function openWhatsNew(entry) {
     } catch (e) { /* 探不到就按原顺序，不拦用户 */ }
     if (!order.length) order = [info.url];
     const dl = (window.NativeApi && typeof NativeApi.downloadApk === 'function')
-      ? (u, n) => NativeApi.downloadApk(u, n) : null;
+      ? (u, n) => NativeApi.downloadApk(u, n, info.sha256 || '') : null;
     if (dl) {
       const used = await updDownloadAll(order, name, dl);
       if (used) {
@@ -14958,31 +14359,9 @@ document.addEventListener('visibilitychange', () => {
 
 /* U94：「问题反馈」整页随发送地址一起删干净了（见 index.html）。
    现在只有「我的 → 问题反馈」那一行，点了弹 QQ 号。 */
-
-// 这一行右边的灰字在**开机时**就要对：用户可能先看到「我的」页，
-// 再决定点不点进去。等打开弹层才更新的话，那里会先显示「参考的项目与链接」，
-// 然后在他眼前变成「… · 联系方式」—— 一次没必要的跳动。
-// 办事入口默认折着（19 个一年用不了几次）。展开状态不存盘：
-// 下次进来还是折着 —— 它本来就是低频的东西，记住了反而让首页变长。
-$('cpAppsToggle').addEventListener('click', () => {
-  const box = $('cpAppsBox');
-  const open = box.hidden;
-  box.hidden = !open;
-  $('cpAppsToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
-});
-// 2026-11-23：进「校园服务」的那一行入口删了（江财没有智慧门户，
-// 一卡通余额和 19 个办事入口都取不到）。页面本身还在，只是没有人能进来 ——
-// 这条绑定跟着入口一起删，留着会对 null 调 addEventListener。
-$('svBack').addEventListener('click', () => { switchTab('campus'); });
-// 二级页的刷新只管门户那一半（一卡通 / 办事）。接水那半在这一页看不见，
-// 刷它等于白打一次服务器 —— 功能页右上角那颗才两样都刷。
-$('svRefresh').addEventListener('click', () => {
-  if (CAMPUS.busy) return;
-  $('svRefresh').classList.add('busy');
-  loadCampus(true).catch(() => {}).then(() => {
-    $('svRefresh').classList.remove('busy');
-  });
-});
+// 1.0.9：校园服务二级页整页删除（入口 2026-11-23 就没了，页面挂到 1.0.9 才清）。
+// cpAppsToggle / svBack / svRefresh 这三条绑定跟着页面一起删 ——
+// 它们指向的元素只在那一页上，留着会对 null 调 addEventListener。
 
 /* ---------------- 要去微信里办（2026-11-16） ----------------
  *
@@ -15407,44 +14786,8 @@ async function cwPickRoom(next) {
   }
 }
 
-$('dirPay').addEventListener('click', () => {
-  // 登录过就直接给数；没登录就当场登录（不另开一屏，账号页已经满了）
-  if (CW.on) { cwBillSheet(CW.st); return; }
-  cwLoginSheet(CW.broken ? '本机存着上次的登录，这次读不出来，请重新登录。' : '');
-});
-
-$('dirFix').addEventListener('click', () => dirSheet(
-  '宿舍报修',
-  '水管、门窗、灯具报修，可查看进度。',
-  ['微信搜索「江财后勤」并关注',
-   '点底部「微服务」→「在线报修」',
-   '用学号登录，初始密码是六个 1',
-   '填楼栋和故障，可以传照片'],
-  '江财后勤'));
-
-$('dirSeat').addEventListener('click', () => dirSheet(
-  '图书馆座位',
-  '在馆外先约好，到馆扫屏幕上的码签到。',
-  ['微信搜索「江财图书馆」并关注',
-   '点底部「座位使用」→「预约系统」',
-   '第一次要绑学号和借书密码（默认同学号）',
-   '到馆后扫阅览室屏幕上的码签到，离座要点退座'],
-  '江财图书馆'));
-
-// 图书馆官网是 http（证书不全，https 打开会卡住），能直接在应用内打开。
-// 进去再点「我的图书馆」，用学号和借书密码登录 —— 那一步要输密码，交给网页自己做。
-const LIB_URL = 'http://lib.jxufe.edu.cn/';
-$('dirLib').addEventListener('click', () => {
-  if (NATIVE && window.NativeApi && typeof NativeApi.openWeb === 'function') {
-    let why = 'none';
-    try { why = NativeApi.openWeb(LIB_URL, '图书馆', false); }
-    catch (e) { why = 'fail: ' + ((e && e.message) || e); }
-    if (why === '') return;
-  }
-  if (!openExternal(LIB_URL)) toast('打不开浏览器，可以复制链接手动打开');
-});
 // 2026-11-23：公告入口删了（6 个源全是上游学校的站，江财的要重写解析）。
-// 通知页本身还在文件里，但已经没有入口，这条绑定跟着一起删。
+// 2026-12-01：公告页整块删除，这条绑定随块一起走。
 // 没登慧生活时那颗按钮：账号在「我的 → 账号管理」，直接把人送过去并展开设备登录。
 $('wtGoLogin').addEventListener('click', () => {
   // 「重试」= 这一页没读到登录状态，重读一次就行，别把人拖去登录页
@@ -15613,13 +14956,15 @@ $('wtScanPaste').addEventListener('click', () => {
   const cb = WT_SCAN.onText;
   wtScanStop();                       // 顺带把 onText 清掉
   if (cb) {
-    openInput('粘贴二维码内容',
-      '粘贴热水表二维码内容。',
-      '二维码内容 / 链接', '下一步').then((v) => {
+    // 1.0.9：主输入改成「设备号」——用户手里有编号时不必先去拍码。
+    // 归一后仍带不出来的（奇怪的整段码）原文交给调用方，别把人家的码弄丢。
+    openInput('输入设备号',
+      '输入热水表设备号，也可以直接粘贴二维码内容。',
+      '设备号 / 二维码内容', '下一步').then((v) => {
       if (v == null) return;
       const s = String(v).trim();
-      if (!s) { toast('没读到内容，再贴一次'); return; }
-      cb(s);
+      if (!s) { toast('没读到内容，再输一次'); return; }
+      cb(zlNormInput(s) || s);
     });
     return;
   }
@@ -16369,7 +15714,7 @@ async function wtScanOpen() {
   // 装不上也不报「出错」—— 说清楚还有另一条路就行。
   if (!(await wtLoadJsQR())) {
     if (!$('wtScan').hidden) {
-      wtScanFail('这台设备现在扫不了码', '用下面「粘贴二维码内容」添加，效果一样。');
+      wtScanFail('这台设备现在扫不了码', '用下面「输入设备号」添加，效果一样。');
     }
     return;
   }
@@ -16402,7 +15747,7 @@ async function wtScanOpen() {
       wtScanFail('没给相机权限',
         '去「设置 → 应用 → 酱菜通」开相机，或粘贴');
     } else if (n === 'NotFoundError') {
-      wtScanFail('这台设备没有相机', '用「粘贴二维码内容」添加，效果一样。');
+      wtScanFail('这台设备没有相机', '用「输入设备号」添加，效果一样。');
     } else {
       wtScanFail('相机打不开',
         '可能被其他 App 占用，关闭后重试或粘贴');
@@ -19816,19 +19161,7 @@ function yktStats() {
   };
 }
 
-/** 校园服务（二级页）。**只做一件事**：把原先折在功能页里的那一块露出来，
- *  然后照旧画门户那一半。
- *  🔴 `#cpMoreBox` 自己的 `hidden` 是**进页面才去掉**的 —— 它不是折叠开关了，
- *     而是「这一页有没有准备好」的记号；留在 HTML 里是为了让初始状态
- *     （页面还没进过）不闪一下半屏内容。 */
-function renderServices() {
-  const box = $('cpMoreBox');
-  if (box) box.hidden = false;
-  renderCampus();
-  // 缴费那一格的小字是「欠 800.00」，得知道本机有没有登录态。
-  // 60 秒节流在 cwStateRefresh 里 —— 切进切出这一页很频繁，不必每次都读。
-  if (typeof cwStateRefresh === 'function') cwStateRefresh(false);
-}
+// 1.0.9：renderServices() 随校园服务二级页一起删了。
 
 /* ==================================================================
    生活页（2026-11-24 U67 起）
@@ -20506,6 +19839,7 @@ async function zlLoginFlow() {
       ZL.needLogin = false;
       toast('已登录，正在读账单…');
       await zlLoadBills(true);
+      zlVerifyDevs();   // 2026-12-01：登录了就把没核过的设备补核一遍（不 await，不挡账单）
       return;
     }
     const msg = (r && r.error) || '网络不通';
@@ -20602,17 +19936,18 @@ async function zlAddSpend() {
   zlPaintSheet();
 }
 
-/** 存一台设备（同一串码只留一条 —— 再扫一次是「又加了一台」，那是 bug）。 */
-function zlAddDev(raw, name) {
+/** 存一台设备（同一串码只留一条 —— 再扫一次是「又加了一台」，那是 bug）。
+ *  extra：可选的附加字段（1.0.9 的 `verified: true` = 服务端认过这台表）。 */
+function zlAddDev(raw, name, extra) {
   const s = String(raw || '').trim();
   if (!s) { toast('没读到内容'); return; }
   const arr = zlDevs().filter((d) => String(d.raw || '').trim() !== s);
-  arr.unshift({
+  arr.unshift(Object.assign({
     id: 'zl' + Date.now().toString(36),
     raw: s,
     name: String(name || '').trim().slice(0, 20) || zlAutoName(s),
     at: Math.floor(Date.now() / 1000),
-  });
+  }, extra || {}));
   zlSaveDevs(arr);
   renderLifeWidgets();
   toast('已记录');
@@ -20627,7 +19962,7 @@ function zlAddDev(raw, name) {
 function zlStartScan() {
   if (!wtScanReady()) {
     // 别让用户对着一个没反应的黑屏等：直接说明白，然后给输入框。
-    toast('这台设备打不开相机，改成输入二维码内容');
+    toast('这台设备打不开相机，改成手动输入设备号');
     zlManualAdd();
     return;
   }
@@ -20643,19 +19978,109 @@ function zlStartScan() {
   wtScanOpen();
 }
 
-/** 手动粘贴。先问内容、再起名字。 */
+/** 手动输入归一（1.0.9）：数字编号 / 整段二维码文字 → 存库用的 raw。
+ *
+ *  住理的设备码本身就是 `https://uc-zhuli.whxinna.com/?d=<设备号>` ——
+ *  所以只拿到编号（表身上印的、同学发来的那串数字）也能拼出同一条码，
+ *  效果和扫码完全一致。三种输入都认：
+ *    · 整段链接（原样保留，不做任何改写）；
+ *    · 链接或文字里夹着 `d=数字`（抽出来重新拼标准码）；
+ *    · 裸编号（3~12 位纯数字，跟 zlDevId 的判据同一条，改一边要改两边）。
+ *  认不出返回 ''。
+ */
+function zlNormInput(s) {
+  const t = String(s || '').trim();
+  if (!t) return '';
+  if (zlIsUrl(t)) {
+    if (zlDevId({ raw: t })) return t;          // 链接里带 d=，原样收
+    const m = t.match(/[?&]d=(\d{3,12})/i);
+    return m ? 'https://uc-zhuli.whxinna.com/?d=' + m[1] : '';
+  }
+  const m = t.match(/[?&]d=(\d{3,12})/i) || t.match(/^\d{3,12}$/);
+  return m ? 'https://uc-zhuli.whxinna.com/?d=' + (m[1] || m[0]) : '';
+}
+
+/** 手动添加（1.0.9 重做）：主输入是**设备号**，不再要求用户先拍二维码。
+ *
+ *  原版只有「粘贴二维码内容」一条路 —— 用户手里只有编号时根本没法用。
+ *  现在编号到手就先向服务端认一次这台表（/api/zl/device）：
+ *    · 登录过：认得着（服务端回了 mac/名字）才存，toast「已绑定」；
+ *      认不上（编号输错 / 不是热水表）就**不存** —— 精准绑定就是要拦住错的；
+ *    · 没登录：照旧先存，toast 里说明「登录住理后会自动核对」。
+ *  整段贴码的老用法照样能用（zlNormInput 兼容三种输入）。
+ */
 async function zlManualAdd() {
-  const raw = await openInput('记录热水码',
-    '粘贴二维码内容。',
-    '二维码内容 / 链接', '下一步');
+  const raw = await openInput('添加热水表',
+    '输入表身或二维码上的设备号；也可以直接粘贴二维码内容。',
+    '设备号 / 二维码内容', '下一步');
   if (raw == null) return;
-  const s = String(raw).trim();
-  if (!s) { toast('没读到内容，再贴一次'); return; }
+  const val = zlNormInput(raw);
+  if (!val) { toast('这不像设备号 —— 是一串数字，或直接贴码'); return; }
   const name = await openInput('给这台起个名字',
     '洗完澡站在机器前知道是哪一台就够了。',
-    '例如 宿舍洗漱台', '保存', zlAutoName(s));
+    '例如 宿舍洗漱台', '保存', zlAutoName(val));
   if (name == null) return;
-  zlAddDev(s, name);
+  const sess = zlSess();
+  if (sess) {
+    // 精准绑定：服务端确认这台表真实存在才落库。
+    try {
+      zlProg('正在向服务端确认这台表…');
+      const info = await zlNeed('/api/zl/device', { session: sess, id: zlDevId({ raw: val }) });
+      const dev = (info && info.device) || {};
+      if (!dev.mac && !dev.name) throw new Error('服务端不认这个编号');
+      zlAddDev(val, name, { verified: true });
+      toast('已绑定：服务端确认了这台表');
+    } catch (e) {
+      toast('绑定失败：' + ((e && e.message) || '服务端没认'), 3200);
+    }
+    zlPaintSheet();
+    return;
+  }
+  zlAddDev(val, name);
+  toast('已记录（登录住理后会自动核对）');
+}
+
+/** 登录后回头核对设备（2026-12-01）。
+ *
+ *  以前没登录时录的编号只是存下来，toast 里那句「登录后会自动核对」
+ *  其实没兑现 —— 编号输错的人要到开水那一刻才发现绑的是空号。
+ *  现在登录成功 / 打开住理弹层时各核对一轮：
+ *    · 服务端认得 → 标 verified（下次不再查，别白打请求）；
+ *    · 认不上 → 标 bad，弹层里那台会带一句「服务端没认出这台表」，
+ *      并 toast 提醒去删掉重加。**不自动删**：万一是服务端抽风，
+ *      删了反而坑人，删不删交给用户。
+ *    · 网络不通不标（那不等于设备不存在），下次再核。
+ *  全部核对过（verified 且没 bad）时直接返回，一次请求都不发。 */
+async function zlVerifyDevs() {
+  // 🔴 防重入：核对完会重画弹层，弹层又会触发核对 —— 没这道闸就是死循环。
+  if (zlVerifyDevs._busy) return;
+  const sess = zlSess();
+  if (!sess) return;
+  const devs = zlDevs();
+  if (!devs.length) return;
+  if (devs.every((d) => d.verified && !d.bad)) return;
+  zlVerifyDevs._busy = true;
+  try {
+  let badN = 0, dirty = false;
+  for (const d of devs) {
+    const id = zlDevId(d);
+    if (!id) continue;
+    if (d.verified && !d.bad) continue;
+    try {
+      const info = await zlNeed('/api/zl/device', { session: sess, id: id });
+      const dev = (info && info.device) || {};
+      if (dev.mac || dev.name) { d.verified = true; d.bad = false; dirty = true; }
+      else { d.verified = false; d.bad = true; badN++; dirty = true; }
+    } catch (e) {
+      break;   // 网络抖动：本轮到此为止，已核完的照存，剩下的下次再核
+    }
+  }
+  if (dirty) {
+    zlSaveDevs(devs);
+    try { zlPaintSheet(); } catch (e) { /* 弹层没开就不用重画 */ }
+    if (badN) toast('有 ' + badN + ' 台设备服务端没认出来，可能编号录错了 —— 建议移除重加', 4200);
+  }
+  } finally { zlVerifyDevs._busy = false; }
 }
 
 /** 画住理生活的弹层（走全站共用的底部 sheet）。
@@ -20671,6 +20096,9 @@ async function zlManualAdd() {
 function zlPaintSheet() {
   const devs = zlDevs();
   const sess = zlSess();
+  // 2026-12-01：弹层一开就顺手核对没核过的设备（登录着才会真的发请求；
+  // 全核对过时这个调用一次请求都不发）。防重入闸在 zlVerifyDevs 里。
+  zlVerifyDevs();
   const tot = zlTotals();
   const cache = zlBillsCache();
   const fmtBillsTime = (s) => {
@@ -20706,9 +20134,12 @@ function zlPaintSheet() {
         const did = zlDevId(d);
         const mine = !!(live && did && live.deviceId === did);
         const label = mine ? '关闭' : (did ? '开始' : (url ? '打开' : '复制码'));
+        // 2026-12-01：登录核对没认出的设备，行里直接说明 —— 光靠 toast
+        // 用户扭头就忘了是哪一台。
+        const badMark = d.bad ? ' · ⚠️ 服务端没认出这台表' : '';
         return '<div class="zl-dev' + (mine ? ' on' : '') + '">' +
           '<div class="zl-dn"><b>' + esc(zlDevName(d)) + '</b>' +
-            '<span>' + esc(String(d.raw).replace(/\s+/g, ' ').slice(0, 40)) + '</span></div>' +
+            '<span>' + esc(String(d.raw).replace(/\s+/g, ' ').slice(0, 40)) + badMark + '</span></div>' +
           '<div class="zl-act">' +
             '<button type="button" class="zl-mini primary" data-zlopen="' + escAttr(d.id) + '">' +
               label + '</button>' +
@@ -20813,12 +20244,16 @@ function zlPaintSheet() {
     liveHtml +
     devHtml +
     progHtml +
+    // 两行各两颗，扫码和手动输入平级 —— 原来手动入口是按钮行下面一行灰字，
+    // 2026-12-01 用户圈出来「太不明显」：相机不好用的那批人根本找不到退路。
     '<div class="zl-acts">' +
       '<button type="button" class="btn primary" id="zlScan">扫码录入</button>' +
+      '<button type="button" class="btn" id="zlManual">手动输入</button>' +
+    '</div>' +
+    '<div class="zl-acts">' +
       '<button type="button" class="btn" id="zlBillReload">同步账单</button>' +
       '<button type="button" class="btn" id="zlSpend">记一笔</button>' +
     '</div>' +
-    '<button type="button" class="zl-paste" id="zlPaste">相机用不了？手动粘贴二维码内容</button>' +
     // 🔴 U76：展开按钮就在这条粘贴下面（用户圈的箭头就是指向这里）。
     moreBtn +
     billHead + billBody +
@@ -20831,7 +20266,7 @@ function zlPaintSheet() {
   const q = (id) => $('sheetBody').querySelector('#' + id);
   const on = (id, fn) => { const el = q(id); if (el) el.addEventListener('click', fn); };
   on('zlScan', () => zlStartScan());
-  on('zlPaste', () => zlManualAdd());
+  on('zlManual', () => zlManualAdd());
   on('zlSpend', () => zlAddSpend());
   on('zlDone', () => closeSheet());
   on('zlLogin', () => zlLoginFlow());
@@ -21683,7 +21118,21 @@ const LIFE_WIDGETS = [
       if (!jfRoom()) return '● 点「选宿舍」选你住的宿舍';
       if (!d || !d.at) return '● 点查询读电费网费';
       const age = Math.floor(Date.now() / 1000) - Number(d.at || 0);
-      const ago = age < 90 ? '刚刚' : (age < 3600 ? Math.floor(age / 60) + ' 分钟前' : Math.floor(age / 3600) + ' 小时前');
+      // 2026-12-01 用户反馈「42 小时前」这种模糊说法看不出数据新旧：
+      // 一小时内的差别不大（刚刚 / N 分钟前），再久就给具体钟点 ——
+      // 当天给「今天 22:16」，昨天给「昨天 22:16」，更早给「11-29 22:16」。
+      let ago;
+      if (age < 90) ago = '刚刚';
+      else if (age < 3600) ago = Math.floor(age / 60) + ' 分钟前';
+      else {
+        const t = new Date(Number(d.at) * 1000);
+        const hm = pad2(t.getHours()) + ':' + pad2(t.getMinutes());
+        const day0 = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+        const dd = Math.round((day0(new Date()) - day0(t)) / 86400000);
+        ago = dd <= 0 ? '今天 ' + hm
+            : dd === 1 ? '昨天 ' + hm
+            : (t.getMonth() + 1) + '-' + t.getDate() + ' ' + hm;
+      }
       return '● ' + ago + '查过 · 点开看记录';
     },
     manage: () => openJfSheet(),
@@ -22017,6 +21466,13 @@ async function pluginFetchCode(p) {
   if (p.sha256) {
     const got = await pluginSha(text);
     if (got && got !== p.sha256) return { ok: false, err: '文件校验没通过' };
+    // 2026-12-01：算不出哈希不再静默放过 —— 照常装，但明确告诉用户这次没核对。
+    if (!got) return { ok: true, text: text,
+      warn: '这台手机的内核算不了校验值，本次没有核对文件指纹' };
+  } else if (!p.size) {
+    // 清单既没 sha256 也没 size：两道核对一道都没跑上，同样明说。
+    return { ok: true, text: text,
+      warn: '这份插件清单没写校验值，本次没有核对文件' };
   }
   return { ok: true, text: text };
 }
@@ -23009,6 +22465,11 @@ async function pluginInstall(p) {
   // 2026-11-29：不再卡「最多装 8 个」。上限只剩清单展示那一道安全阀。
   const got = await pluginFetchCode(p);
   if (!got.ok) { toast('装不上：' + got.err, 2600); return false; }
+  // 2026-12-01：没跑上校验就明说（照常装，但用户知道这次没核对）。
+  if (got.warn) {
+    toast(got.warn, 3600);
+    appLog('插件校验降级：' + p.id + ' —— ' + got.warn);
+  }
   // 先试着跑一遍再落盘 —— 跑不起来的代码不留垃圾。
   let def = null;
   try { def = pluginParse(got.text, { id: p.id, name: p.name, tag: p.tag, ver: p.ver }); } catch (e) { def = null; }
@@ -23027,6 +22488,9 @@ async function pluginInstall(p) {
   // 覆盖安装时卡片要重画：先把旧登记撤掉，再挂新的。
   const wid = 'plg:' + p.id;
   if (PLG_W[wid]) {
+    // 2026-12-01：撤登记前把旧卡的定时重画停掉 —— 不停的话旧 setInterval
+    // 还在跑（画一个已经不在 DOM 里的节点），卸载重装几次就攒一排。
+    if (PLG_W[wid].timer) clearInterval(PLG_W[wid].timer);
     delete PLG_W[wid];
     const host0 = $('lifeWidgets');
     const el = host0 && host0.querySelector('[data-life="' + wid + '"]');
@@ -23440,6 +22904,20 @@ function pluginBootBuiltin() {
   //    不是「有一份清单」。判成 `undefined` 直接 return 的话，装上就撤不掉了。
   const pack = (window.__BUILTIN_PLUGINS__ && typeof window.__BUILTIN_PLUGINS__ === 'object')
     ? window.__BUILTIN_PLUGINS__ : {};
+  /* 千恋万花：正式版 1.0.9 只带原生 Java 接口，插件本体不预装，
+     所以 pack 里不会有它、这段不会执行。代码留着是将来发插件本体时直接加回
+     BUILTIN 即可恢复「随包内置、开机放回卡片」的行为，不用重新写逻辑。 */
+  if (pack['game-qlwh']) {
+    try {
+      if (store.get('zt.plg.off.game-qlwh', false)) store.del('zt.plg.off.game-qlwh');
+      const on0 = Array.isArray(CFG.lifeWidgets) ? CFG.lifeWidgets.slice() : lifeDefaults();
+      if (on0.indexOf('plg:game-qlwh') < 0) {
+        on0.push('plg:game-qlwh');
+        CFG.lifeWidgets = on0;
+        store.set(KEY.settings, CFG);
+      }
+    } catch (e) { /* 存不下就下次开机再试 */ }
+  }
 
   const inst = pluginInstalled();
   let added = 0;
@@ -23464,6 +22942,8 @@ function pluginBootBuiltin() {
     try { pluginStyleApply('plg:' + id, ''); } catch (e) { /* 没样式就不用摘 */ }
     try {
       const wid = 'plg:' + id;
+      // 2026-12-01：同样先把旧卡的定时重画停掉，再撤登记（见 pluginInstall）。
+      if (PLG_W[wid] && PLG_W[wid].timer) clearInterval(PLG_W[wid].timer);
       delete PLG_W[wid];
       const host0 = $('lifeWidgets');
       const el = host0 && host0.querySelector('[data-life="' + wid + '"]');
@@ -23660,6 +23140,10 @@ lifeApplyOrder();
 lifeSortInit();
 
 function renderCampus() {
+  // 1.0.9：门户/一卡通卡片所在的「校园服务」二级页已整页删除。
+  // 这个函数只剩「账号管理 → 门户重连」等少数活路还会调（重连后刷一遍），
+  // 页面不在就什么都不画 —— 以前它会在生活页 tab 上对 null 抛 TypeError。
+  if (!$('cpOff')) return;
   // 🔴 关键：有没有数据，和「门户通不通」是两件事。
   //    以前只按 state 判断，于是门户一过期就把数据也藏了。
   const hasData = cpHasData();
@@ -23684,7 +23168,8 @@ function renderCampus() {
   // 🔴 只在页面可见时取：清缓存那一刻页面是藏着的（在「我的」里点），
   //    那时候取等于立刻把缓存写回去，「清除」就成了摆设。
   //    busy 判断是防重入 —— loadCampus 一进来就把它置 true，不会打两遍。
-  if (CUR_PAGE === 'services' && on && !hasData && !CAMPUS.busy) loadCampus(false);
+  // 1.0.9：原来这里还有一条「CUR_PAGE === 'services' 时自动取数」——
+  // 校园服务页已删，这条分支整个摘掉。
 
   if (!show) {
     $('cpOff').querySelector('h2').textContent = expired ? '门户登录过期了' : '连接智慧门户';
@@ -24163,14 +23648,11 @@ async function openService(url, name) {
   return true;
 }
 
-$('cpConnect').addEventListener('click', openPortalSheet);
-$('cpReconnect').addEventListener('click', openPortalSheet);
+// 1.0.9：cpConnect / cpReconnect / yktMore 三颗按钮都在已删的校园服务页上，
+// 顶层绑定一起删（留着会在启动时对 null 调 addEventListener）。
+// 门户连接入口只剩「我的 → 账号管理」那一条（openPortalSheet 仍被它调用）。
 // 2026-11-24：右上角刷新键随标题栏一起删了（用户圈出来要去掉）。
 // 数据照旧在进页时自己读，手动重读统一走「我的 → 同步教务处数据」。
-$('yktMore').addEventListener('click', () => {
-  CAMPUS.open = !CAMPUS.open;
-  renderCampus();
-});
 /* 断开门户。同样抽成具名函数给「账号管理」页复用。 */
 async function unbindPortal() {
   if (!(await askConfirm('断开门户？',
@@ -24448,9 +23930,6 @@ async function boot() {
     // 一分钟节流在 cxLiveRun 里，切来切去不会变成连发请求。
     if (CUR_PAGE === 'exams') cxLiveRun();
   });
-  // 公告：先把本机那份摆好（立刻有内容），需要新鲜就顺手刷一次 ——
-  // 这就是「点打开软件自动更新公告」。同样不 await。
-  enterNotice();
   // 0.44.0：标签栏红点撤了，这里不再画点。
   // 校园页也预热：这条只问一次本地状态（不探网），然后把本机缓存画出来。
   // 等用户点进「校园」时就是现成的，不用再等一次往返。
@@ -24943,9 +24422,8 @@ if (window.AI && typeof AI.registerTools === 'function') {
     const c = ms[ms.length - 1].slice(-1);
     return c === '天' ? 6 : '一二三四五六日'.indexOf(c);
   };
-  /** 能直接打开的页面。长的放前面 —— 「校园服务」不能被「服务」抢走。 */
+  /** 能直接打开的页面。长的放前面。 */
   const AI_PAGES = [
-    { k: ['校园服务'], tab: 'services', name: '校园服务' },
     { k: ['账号管理', '账号', '绑定'], tab: 'accounts', name: '账号管理' },
     { k: ['空教室', '教室'], tab: 'rooms', name: '空教室' },
     { k: ['校历', '日历'], tab: 'calendar', name: '校历' },

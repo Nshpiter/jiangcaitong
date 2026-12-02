@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  2026-12-01：明文流量收口（全局放行 → 只认教育网域名）。
+  2026-12-02：千恋万花随测试版内置回归，jxufe.cn（跑步服务 ggtypt.jxufe.cn
+  走 http）加回白名单 —— 不加回来的表现是「登录看着成了、后面全断」。
+  其余域名一律禁明文。哪天发现哪个校内功能连不上了，先看是不是
+  它走了 http —— 是就把域名加进下面这组，别重新打开全局放行。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">jxufe.edu.cn</domain>
+        <domain includeSubdomains="true">jxufe.cn</domain>
+    </domain-config>
+</network-security-config>

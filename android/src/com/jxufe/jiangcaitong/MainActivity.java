@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
      *    2026-11-23 起这个数字由打包脚本（sync_version）自动改写，
      *    不用再手工跟着改；但**不能删掉这段字符串**（正则找不到会判构建失败）。
      */
-    public static final String UA_TAG = " JiangCaiTong/1.0.8";
+    public static final String UA_TAG = " JiangCaiTong/1.0.9";
 
     private WebView web;
 
@@ -183,6 +183,8 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Reminder(this), "AndroidRemind");
         // 后台自动检查（0.50.0 v5）：排闹钟、报真实状态的那一面。
         web.addJavascriptInterface(new AutoBridge(this), "AndroidAuto");
+        // 千恋万花原生接口（AndroidCg）2026-12-02 恢复：随测试版内置回归。
+        web.addJavascriptInterface(new CgBridge(this), "AndroidCg");
         // 碰一碰（0.52.0 v7）：读一张卡、写一张卡。单独一个对象，
         // 因为它要拿 Activity（读卡模式挂在窗口上），而 NativeBridge 只有 WebView。
         nfc = new WaterNfc(this, web);
