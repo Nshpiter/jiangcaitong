@@ -1,7 +1,7 @@
 /* @name 插件中心 Pro
  * @tag 前置
  * @desc 多源插件市场：GitHub 镜像加速、更新日志、插件启停、整页详情逐级返回 */
-/* 插件中心 Pro v1.0.1　宿主 api >= 2（App 1.0.6+）
+/* 插件中心 Pro v1.0.2　宿主 api >= 2（App 1.0.6+）
  * 多源 / 更新日志 / 修正计数 / 启停 / 整页详情 / 前置依赖；外带 JCTKit 前置层。
  * 不写 App 源码；通过本插件装的插件用全局 store 落盘，卸掉 Pro 不会连带清掉。 */
 (function () {
@@ -25,7 +25,7 @@
   /* ------------------------------ 配置区 ------------------------------ */
   var CONFIG = {
     selfId: 'jct-market-pro',
-    version: '1.0.1',
+    version: '1.0.2',
     owner: 'Vesper-a11y',        // 仓库作者：只有他戴「作者」标
     pageList: 'jctmkt',          // 列表页路由名
     pageDetail: 'jctmdt',        // 详情页路由名
@@ -35,6 +35,7 @@
     kGone: 'zt.jctmkt.gone',    // 清单里挂着、文件却已删库的幽灵插件：记下来，别再显示
     kDev: 'zt.jctmkt.did',       // 本机设备号（首次生成，卸载插件不清）
     kMine: 'zt.jctmkt.mine',     // 这台设备装过哪些插件：删了重装不重复计
+    kSelf: 'zt.jctmkt.self',     // 'off' = 用户关掉了 Pro（休眠），缺省/其它 = 正常
     gh: 'https://raw.githubusercontent.com/Vesper-a11y/jiangcaitong/main/',
     // 加速镜像只有这一条（ghfast），取的就是上面那份 raw 文件，内容不会滞后。
     // 删掉的两类源：
@@ -687,14 +688,92 @@
     store.del('zt.plugin.' + id);
     store.set('zt.plg.off.' + id, true);      // 重启后也不复活（预装的尤其要）
     dropRuntime(id);
-    H.toast(id === CONFIG.selfId
-      ? '已关闭 Pro，插件市场恢复原生页面'
-      : '已停用「' + (has[id].name || id) + '」');
+    H.toast('已停用「' + (has[id].name || id) + '」');
     try { kitEmit('stop', id); } catch (e) {}
-    // 关自己必须重载：原生入口的监听在旧节点上，只能重来一次
-    if (id === CONFIG.selfId) { setTimeout(function () { location.reload(); }, 260); return true; }
     refreshAfterChange();
     return true;
+  }
+
+  /** 关自己 = 休眠：只写自己的开关，**不删代码、不写宿主的 zt.plg.off**。
+   *  旧版这两件事都做了，等于把唯一的恢复入口（本页面板）一起删掉 ——
+   *  原生市场只有装/卸两态，没有「启用」，于是只能清数据才能回来。 */
+  function sleepSelf() {
+    store.set(CONFIG.kSelf, 'off');
+    var dm = disabledMap();
+    if (dm[CONFIG.selfId]) { delete dm[CONFIG.selfId]; store.set(CONFIG.kDisabled, dm); }
+    try { kitEmit('stop', CONFIG.selfId); } catch (e) {}
+    H.toast('已关闭 Pro，插件市场恢复原生页面', 1800);
+    // 页面上的东西（路由、样式、计数覆盖）收干净还是得重来一次
+    setTimeout(function () { location.reload(); }, 260);
+  }
+
+  /** 休眠态：不接管「我的 → 插件市场」那一行（点了还是原生市场），
+   *  只在行尾挂一颗金色「Pro 已关闭」——点它才问要不要启用，点整行不打扰。 */
+  function bindSleepEntry() {
+    sleepCss();
+    var tries = 0;
+    function paint() {
+      var row = D.getElementById('rowPlugin');
+      if (!row) { if (tries++ < 60) setTimeout(paint, 150); return; }
+      if ($('.pmx-sleep', row)) return;
+      var tag = D.createElement('i');
+      tag.className = 'pmx-sleep';
+      tag.textContent = 'Pro 已关闭';
+      tag.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();          // 别让这一下顺手把原生市场也点开
+        askSelfOn();
+      });
+      // 挂在箭头前、顶掉原来那行「已装 N 个」——两个灰字并排会挤
+      var end = $('.rowend', row) || row;
+      var cnt = D.getElementById('mePlugin');
+      if (cnt) { cnt.style.display = 'none'; }
+      var ico = $('.rowico', end);
+      if (ico && ico.parentNode === end) end.insertBefore(tag, ico);
+      else end.appendChild(tag);
+    }
+    paint();
+    // 「我的」页重绘（换账号、切主题）会把这颗标签冲掉，补挂一次
+    setInterval(function () { paint(); }, 1500);
+  }
+
+  function sleepCss() {
+    if (D.getElementById('pmx-sleep-css')) return;
+    var st = D.createElement('style');
+    st.id = 'pmx-sleep-css';
+    st.textContent = '.pmx-sleep{display:inline-block;margin-left:8px;padding:2px 9px;' +
+      'border-radius:999px;background:#fff4e0;color:#8a5a00;border:1px solid #f0dcb4;' +
+      'font-size:11px;font-weight:600;font-style:normal;line-height:1.7;vertical-align:1px}';
+    (D.head || D.documentElement).appendChild(st);
+  }
+
+  /** 「要不要重新启用」：只有点那颗金色标签才会走到这里。 */
+  function askSelfOn() {
+    askBox('启用插件中心 Pro', '当前插件中心 Pro 已关闭，是否重新启用？', '启用', function () {
+      store.del(CONFIG.kSelf);
+      H.toast('已启用插件中心 Pro', 1600);
+      setTimeout(function () { location.reload(); }, 260);
+    });
+  }
+
+  /** 关闭前的二次确认：一次点错就自锁，代价太大。 */
+  function askSelfOff() {
+    confirmBox('关闭插件中心 Pro？', '关闭后会恢复原生市场，可在「我的」页面重新启用。',
+      '关闭', sleepSelf);
+  }
+
+  /** 旧版的「关闭 Pro」把自己写进停用表、又写了宿主的 zt.plg.off，
+   *  两个键没有任何代码会清 —— 重装也起不来。能跑起来就说明不该在这个表里，
+   *  顺手把这两处残留清掉（只在确有残留时提示一次）。 */
+  function healSelfLock() {
+    var dm = disabledMap();
+    var stale = !!dm[CONFIG.selfId];
+    var off = false;
+    try { off = !!store.get('zt.plg.off.' + CONFIG.selfId, false); } catch (e) {}
+    if (!stale && !off) return;
+    if (stale) { delete dm[CONFIG.selfId]; store.set(CONFIG.kDisabled, dm); }
+    if (off) { try { store.del('zt.plg.off.' + CONFIG.selfId); } catch (e) {} }
+    H.toast('已修复 Pro 无法重新启用的问题', 2600);
   }
 
   function startPlugin(id) {
@@ -1114,6 +1193,31 @@
       var a = b.getAttribute('data-act');
       if (a === 'cfno') { close(); return; }
       if (a === 'cfyes') { close(); onOk(); }
+    });
+    D.body.appendChild(mask);
+  }
+
+  /** 和 confirmBox 一样，但确认键是正常主色 —— 启用 / 关闭不是危险操作。 */
+  function askBox(title, text, okText, onOk) {
+    stageCss();
+    var mask = D.createElement('div');
+    mask.className = 'pmx-modal';
+    mask.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:10002;' +
+      'display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);padding:24px';
+    mask.innerHTML = '<div class="pmx-dlg">' +
+      '<div class="pmx-dlg-t">' + esc(title) + '</div>' +
+      (text ? '<p class="pmx-dlg-s">' + esc(text) + '</p>' : '') +
+      '<div class="pmx-dlg-b">' +
+        '<button class="pmx-btn d" data-act="abno">取消</button>' +
+        '<button class="pmx-btn" data-act="abyes">' + esc(okText) + '</button>' +
+      '</div></div>';
+    function close() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+    mask.addEventListener('click', function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest('[data-act]') : null;
+      if (!b) { if (ev.target === mask) close(); return; }
+      var a = b.getAttribute('data-act');
+      if (a === 'abno') { close(); return; }
+      if (a === 'abyes') { close(); onOk(); }
     });
     D.body.appendChild(mask);
   }
@@ -1930,7 +2034,10 @@
           Number(b.dataset.idx) || 0);
         return;
       }
-      if (act === 'stop') { stopPlugin(id); return; }
+      if (act === 'stop') {
+        if (id === CONFIG.selfId) askSelfOff(); else stopPlugin(id);
+        return;
+      }
       if (act === 'start') { startPlugin(id); return; }
       if (act === 'remove') {
         var pn = ((LIST_STATE.data && LIST_STATE.data.plugins) || []).filter(function (x) {
@@ -1985,9 +2092,7 @@
   /* ------------------------------ 入口与注册 ------------------------------ */
   /** 自己还在启用状态吗：被停用就什么都不接管，原生行为自动回来。 */
   function selfOn() {
-    if (isDisabled(CONFIG.selfId)) return false;
-    try { if (store.get('zt.plg.off.' + CONFIG.selfId, false)) return false; } catch (e) {}
-    return true;
+    try { return String(store.get(CONFIG.kSelf, 'on')) !== 'off'; } catch (e) { return true; }
   }
 
   /* 唯一入口：原生「我的 → 插件市场」那一行。
@@ -2080,6 +2185,11 @@
     // 预装时可能还没解析出 #app，等几轮再搬
     if ((!a || !b) && ADOPT_TRIES++ < 20) setTimeout(adoptPages, 200);
   }
+
+  // 自己那两个键（停用表 / 宿主 off）只有这里能清，先做一次再决定要不要接管界面
+  healSelfLock();
+  // 休眠：不注册整页、不拉清单、不改原生计数，只留「我的」那一行上的开关
+  if (!selfOn()) { bindSleepEntry(); return; }
 
   // 两个整页：详情页的 back 指回列表页，列表页的 back 回「我的」。
   stageCss();   // 浮层样式走独立的 head <style>，不受 route.add 的作用域限制
